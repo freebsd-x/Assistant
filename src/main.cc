@@ -388,10 +388,14 @@ int main(int /*argc*/, char* /*argv*/[]) {
     header->addChild(new_btn);
     header->addChild(settings_btn);
 
-    auto status_row = std::make_shared<ContainerWidget>(status);
+    // A row, not a ContainerWidget: a container's padding didn't move its text off
+    // the window's edge (layout-audit).
+    auto status_row = std::make_shared<FlexRow>();
     status_row->setPadding(12.0f);
+    status_row->addChild(status);
 
     auto root_col = std::make_shared<FlexColumn>();
+    root_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // the header's band spans the window
     *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, input_row] {
         root_col->clearChildren();
         root_col->addChild(header);
