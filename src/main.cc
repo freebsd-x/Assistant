@@ -6,6 +6,7 @@
 // asks them once before the app may connect to each server.
 
 #include "chat.h"
+#include "chats.h"
 #include "http.h"
 #include "servers.h"
 #include "store.h"
@@ -19,8 +20,11 @@
 #include <xkit/xbus_client.h>
 #include <shared/protocol.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <string>
@@ -56,6 +60,22 @@ bool saveSettings(const Settings& s) {
     return true;
 }
 
+int64_t nowSeconds() { return static_cast<int64_t>(std::time(nullptr)); }
+
+// "14:05" today, "Dec 17" this year, "Dec 17, 2025" before.
+std::string whenText(int64_t t) {
+    const std::time_t then_t = static_cast<std::time_t>(t), now_t = std::time(nullptr);
+    std::tm then{}, now{};
+    ::localtime_r(&then_t, &then);
+    ::localtime_r(&now_t, &now);
+    char buf[32];
+    const char* fmt = then.tm_year != now.tm_year ? "%b %e, %Y" : then.tm_yday == now.tm_yday ? "%H:%M" : "%b %e";
+    std::strftime(buf, sizeof(buf), fmt, &then);
+    std::string out(buf);
+    if (const auto two = out.find("  "); two != std::string::npos) out.erase(two, 1);   // (%e pads with a space)
+    return out;
+}
+
 std::string shortModel(const ServerConfig& c) {
     for (const ClaudeModel& m : claudeModels())
         if (c.model == m.id) {
@@ -79,6 +99,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
     static Conversation convo;
     static Settings settings = loadSettings();
+    ::tzset();   // (the zone file can't be read in the sandbox)
+
+    // Conversations kept between runs (chats.json), and the one on screen.
+    static ChatLog chats;
+    {
+        std::string text;
+        if (storeRead("chats.json", text)) chats.load(text);
+    }
+    static Chat current;
+    auto save_chats = [] { return storeWrite("chats.json", chats.dump()); };
 
     const Color kBg{0.10f, 0.11f, 0.15f, 1.0f};
     const Color kPanel{0.14f, 0.15f, 0.21f, 1.0f};
@@ -94,11 +124,43 @@ int main(int /*argc*/, char* /*argv*/[]) {
     // Read-only: it can be selected and copied from, not typed into. Text added at
     // the end keeps a selection, and follows only when scrolled to the bottom.
     transcript->setReadOnly(true);
-    auto append = [transcript](const std::string& who, const std::string& text) {
-        const std::string line = who.empty() ? text : who + ": " + text;
+    auto line_of = [](const Turn& t) { return t.who.empty() ? t.text : t.who + ": " + t.text; };
+    auto append = [transcript, line_of](const std::string& who, const std::string& text) {
+        current.turns.push_back({who, text});
+        const std::string line = line_of(current.turns.back());
         transcript->appendText(transcript->text().empty() ? line : "\n\n" + line);
     };
-    auto clear_transcript = [transcript] { transcript->setText(""); };
+    auto more_text = [transcript](const std::string& more) {
+        if (!current.turns.empty()) current.turns.back().text += more;
+        transcript->appendText(more);
+    };
+    // On screen: the chat's turns again.
+    auto show_turns = [transcript, line_of] {
+        std::string all;
+        for (const Turn& t : current.turns) all += (all.empty() ? "" : "\n\n") + line_of(t);
+        transcript->setText(all);
+    };
+    // A new chat (the one before stays in the list).
+    auto clear_transcript = [transcript] {
+        current = Chat{};
+        transcript->setText("");
+    };
+    // After each answer (or a stop): this chat, as it stands, at the top of the list.
+    auto keep_chat = [save_chats] {
+        const auto first = std::find_if(current.turns.begin(), current.turns.end(), [](const Turn& t) { return t.who == "You"; });
+        if (first == current.turns.end()) return true;
+        if (current.id.empty())
+            current.id = newChatId(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::system_clock::now().time_since_epoch()).count());
+        current.title = chatTitle(first->text);
+        current.updated = nowSeconds();
+        const ServerConfig c = convo.config();
+        current.server = c.id;
+        current.protocol = c.protocol;
+        current.messages = convo.history();
+        chats.put(current);
+        return save_chats();
+    };
     auto transcript_scroll = std::make_shared<ScrollViewWidget>(transcript);
     transcript_scroll->setFlexGrow(1.0f);
 
@@ -143,27 +205,30 @@ int main(int /*argc*/, char* /*argv*/[]) {
     send_btn->setBackgroundColor(kAccent);
     send_btn->setColor(kWhite);
 
+    // While an answer is being written, Stop is where Send was (and Esc does it too).
     auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { convo.cancel(); });
     stop_btn->setPadding(8.0f);
-    stop_btn->setEnabled(false);
+    stop_btn->setVisibility(false);
+    stop_btn->setAccessibilityLabel("Stop the answer");
 
-    auto send = [input, append, transcript, status, send_btn, stop_btn] {
+    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn] {
         std::string text = trim(input->text());
         if (text.empty() || convo.busy()) return;
         if (!convo.configured()) { status->setText("Choose an AI server first: press Settings."); return; }
         input->setText("");
         append("You", text);
         status->setText("Thinking…");
-        send_btn->setEnabled(false);
-        stop_btn->setEnabled(true);
+        send_btn->setVisibility(false);
+        stop_btn->setVisibility(true);
         convo.ask(text, Callbacks{
             [append, status](const std::string& who, const std::string& said) { append(who, said); status->setText("Thinking…"); },
-            [transcript](const std::string& more) { transcript->appendText(more); },
+            more_text,
             [status](const std::string& s) { status->setText(s); },
-            [status, send_btn, stop_btn] {
+            [status, send_btn, stop_btn, keep_chat] {
                 if (status->text().ends_with("…")) status->setText("");
-                send_btn->setEnabled(true);
-                stop_btn->setEnabled(false);
+                send_btn->setVisibility(true);
+                stop_btn->setVisibility(false);
+                if (!keep_chat()) status->setText("This chat couldn't be saved.");
             },
         });
     };
@@ -359,16 +424,104 @@ int main(int /*argc*/, char* /*argv*/[]) {
     title->setColor(kWhite);
     auto spacer = std::make_shared<Spacer>(1, 1);
     spacer->setFlexGrow(1.0f);
-    auto new_btn = std::make_shared<ButtonWidget>("New chat", [clear_transcript, status] {
+    auto chats_shown = std::make_shared<bool>(false);
+    auto new_btn = std::make_shared<ButtonWidget>("New chat", [clear_transcript, status, chats_shown, rebuild] {
         if (convo.busy()) return;
         convo.clear();
         clear_transcript();
         status->setText("");
+        if (*chats_shown) { *chats_shown = false; (*rebuild)(); }
     });
     new_btn->setPadding(6.0f);
-    auto settings_btn = std::make_shared<ButtonWidget>("Settings", [settings_shown, rebuild, editing, server_pick,
+
+    // ── Chats: the ones kept, newest first ────────────────────────────────────
+    auto chats_col = std::make_shared<FlexColumn>();
+    chats_col->setGap(6.0f);
+    chats_col->setPadding(12.0f);
+    chats_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+    auto chats_scroll = std::make_shared<ScrollViewWidget>(chats_col);
+    chats_scroll->setFlexGrow(1.0f);
+    auto fill_chats = std::make_shared<std::function<void()>>();
+    // Back to a kept chat: on screen as it was, and the server carries on from it.
+    auto open_chat = [chats_shown, rebuild, show_turns, status](const std::string& id) {
+        const Chat* c = chats.find(id);
+        if (!c || convo.busy()) return;
+        current = *c;
+        const ServerConfig now = convo.config();
+        // Another way of speaking than it was with: the words alone.
+        (void)convo.restore(now.protocol == c->protocol ? c->messages : plainMessages(c->turns));
+        show_turns();
+        status->setText(c->server == now.id ? "" : "Carrying on with " + now.speaker + ".");
+        *chats_shown = false;
+        (*rebuild)();
+    };
+    *fill_chats = [chats_col, kDim, kWhite, kPanel, open_chat, fill_chats, save_chats, status, clear_transcript] {
+        chats_col->clearChildren();
+        if (chats.chats().empty()) {
+            auto none = std::make_shared<TextWidget>("No chats yet. They're kept here, on this computer only.", 13.0f);
+            none->setColor(kDim);
+            chats_col->addChild(none);
+            return;
+        }
+        for (const Chat& c : chats.chats()) {
+            auto title = std::make_shared<TextWidget>(c.title, 14.0f);
+            title->setColor(kWhite);
+            auto when = std::make_shared<TextWidget>(whenText(c.updated), 12.0f);
+            when->setColor(kDim);
+            auto text = std::make_shared<FlexRow>();
+            text->setGap(8.0f);
+            text->setCrossAxisAlignment(CrossAxisAlignment::Center);
+            auto grow = std::make_shared<Spacer>(1, 1);
+            grow->setFlexGrow(1.0f);
+            text->addChild(title);
+            text->addChild(grow);
+            text->addChild(when);
+            auto open = std::make_shared<ButtonWidget>(text, [open_chat, id = c.id] { open_chat(id); });
+            open->setPadding(8.0f);
+            open->setBackgroundColor(kPanel);
+            open->setFlexGrow(1.0f);
+            open->setAccessibilityLabel("Open: " + c.title);
+            auto del = std::make_shared<ButtonWidget>("Delete", [id = c.id, fill_chats, save_chats, status, clear_transcript] {
+                if (convo.busy()) return;
+                if (current.id == id) { convo.clear(); clear_transcript(); }   // (it's gone from the screen too)
+                if (chats.remove(id) && !save_chats()) status->setText("Couldn't save the list.");
+                (*fill_chats)();
+            });
+            del->setPadding(8.0f);
+            del->setAccessibilityLabel("Delete: " + c.title);
+            auto line = std::make_shared<FlexRow>();
+            line->setGap(6.0f);
+            line->setCrossAxisAlignment(CrossAxisAlignment::Center);
+            line->addChild(open);
+            line->addChild(del);
+            chats_col->addChild(line);
+        }
+        auto all = std::make_shared<ButtonWidget>("Delete all chats", [fill_chats, save_chats, status, clear_transcript] {
+            if (convo.busy()) return;
+            chats.clear();
+            convo.clear();
+            clear_transcript();
+            if (!save_chats()) status->setText("Couldn't save the list.");
+            (*fill_chats)();
+        });
+        all->setPadding(6.0f);
+        auto row_all = std::make_shared<FlexRow>();
+        auto grow = std::make_shared<Spacer>(1, 1);
+        grow->setFlexGrow(1.0f);
+        row_all->addChild(grow);
+        row_all->addChild(all);
+        chats_col->addChild(row_all);
+    };
+    auto chats_btn = std::make_shared<ButtonWidget>("Chats", [chats_shown, settings_shown, rebuild, fill_chats] {
+        *chats_shown = !*chats_shown;
+        if (*chats_shown) { *settings_shown = false; (*fill_chats)(); }
+        (*rebuild)();
+    });
+    chats_btn->setPadding(6.0f);
+    auto settings_btn = std::make_shared<ButtonWidget>("Settings", [settings_shown, chats_shown, rebuild, editing, server_pick,
                                                                     load_fields] {
         *settings_shown = !*settings_shown;
+        if (*settings_shown) *chats_shown = false;
         if (*settings_shown) {   // start from what's in use
             *editing = settings.server;
             for (size_t i = 0; i < presets().size(); ++i)
@@ -386,6 +539,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     header->addChild(title);
     header->addChild(server_lbl);
     header->addChild(spacer);
+    header->addChild(chats_btn);
     header->addChild(new_btn);
     header->addChild(settings_btn);
 
@@ -397,14 +551,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
     auto root_col = std::make_shared<FlexColumn>();
     root_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // the header's band spans the window
-    *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, input_row] {
+    *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, input_row,
+                chats_shown, chats_scroll] {
         root_col->clearChildren();
         root_col->addChild(header);
         if (*settings_shown) {
             build_panel();
             root_col->addChild(settings_panel);
         }
-        root_col->addChild(transcript_scroll);
+        root_col->addChild(*chats_shown ? std::static_pointer_cast<Widget>(chats_scroll)
+                                        : std::static_pointer_cast<Widget>(transcript_scroll));
         root_col->addChild(status_row);
         root_col->addChild(input_row);
     };
@@ -424,5 +580,11 @@ int main(int /*argc*/, char* /*argv*/[]) {
             g_xbus = &xbus;
             setToolBus(&xbus);
             XApplication::setTitle("Assistant");
+            // Esc stops an answer being written.
+            XApplication::setOnShortcut([](const InputMessage& e) {
+                if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1 || !convo.busy()) return false;
+                convo.cancel();
+                return true;
+            });
         });
 }

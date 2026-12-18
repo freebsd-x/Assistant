@@ -118,8 +118,14 @@ public:
     [[nodiscard]] ServerConfig config() const;
 
     [[nodiscard]] bool busy() const { return busy_.load(); }
+    // Stops the answer being written. The words already shown stay in the
+    // history, so "go on" carries on from them.
     void cancel() { cancelled_ = true; }
     void clear();
+    // What the server is sent each turn (in the configured protocol's form), to
+    // keep; and putting a kept one back. Not while an answer is coming.
+    [[nodiscard]] Json history() const;
+    bool restore(Json messages);
 
     // Runs one turn on a worker thread; callbacks are posted to the UI thread.
     void ask(const std::string& text, Callbacks cb);

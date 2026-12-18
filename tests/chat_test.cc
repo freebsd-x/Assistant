@@ -1,6 +1,7 @@
 // Server choices and both ways of speaking to servers, without a network:
 // addresses, saved settings, requests built and answers read.
 #include "../src/chat.h"
+#include "../src/chats.h"
 #include "../src/servers.h"
 
 #include <cstdio>
@@ -266,6 +267,78 @@ static void streams() {
     CHECK(!s.streamed() && words.empty());   // sent whole: read as before
 }
 
+static void kept() {
+    // Titles: one line, cut by characters (Korean is three bytes a character).
+    CHECK(chatTitle("  What's the\n weather   tomorrow? ") == "What's the weather tomorrow?");
+    CHECK(chatTitle("abcdefghij", 4) == "abcd…");
+    CHECK(chatTitle("내일 날씨 어때요", 4) == "내일 날…");
+    CHECK(chatTitle("내일", 4) == "내일");
+    CHECK(chatTitle(" \n ") == "A chat");
+
+    Chat a;
+    a.id = newChatId(1000);
+    a.title = "Weather";
+    a.updated = 1797500000;
+    a.server = "llamacpp";
+    a.protocol = Protocol::OpenAi;
+    a.messages = parsed(R"([{"role":"user","content":"Weather?"},{"role":"assistant","content":"Sunny."}])");
+    a.turns = {{"You", "Weather?"}, {"Local model", "Sunny."}};
+    Chat b = a;
+    b.id = newChatId(2000);
+    b.title = "Lunch";
+    b.updated = 1797600000;
+    b.server = "anthropic";
+    b.protocol = Protocol::Anthropic;
+
+    ChatLog log;
+    log.put(a);
+    log.put(b);
+    CHECK(log.chats().size() == 2 && log.chats()[0].id == b.id);   // the newest first
+
+    // Kept and read back as they were.
+    ChatLog again;
+    again.load(log.dump());
+    CHECK(again.chats().size() == 2 && again.chats()[0].title == "Lunch" && again.chats()[1].title == "Weather");
+    const Chat* back = again.find(a.id);
+    CHECK(back && back->updated == 1797500000 && back->server == "llamacpp" && back->protocol == Protocol::OpenAi);
+    CHECK(back && back->turns.size() == 2 && back->turns[1].who == "Local model" && back->turns[1].text == "Sunny.");
+    CHECK(back && back->messages.size() == 2 && back->messages[1]["content"].str() == "Sunny.");
+    CHECK(again.find(b.id) && again.find(b.id)->protocol == Protocol::Anthropic);
+
+    // Carried on: it moves to the top, not in twice.
+    a.updated = 1797700000;
+    a.turns.push_back({"You", "And tomorrow?"});
+    again.put(a);
+    CHECK(again.chats().size() == 2 && again.chats()[0].id == a.id && again.chats()[0].turns.size() == 3);
+    CHECK(again.remove(b.id) && !again.remove(b.id) && again.chats().size() == 1);
+
+    // Only the newest kKeep.
+    ChatLog many;
+    for (int i = 0; i < 40; ++i) {
+        Chat c = a;
+        c.id = newChatId(i);
+        c.updated = 1000 + i;
+        many.put(c);
+    }
+    CHECK(many.chats().size() == ChatLog::kKeep && many.chats()[0].updated == 1039 && many.chats().back().updated == 1039 - 29);
+
+    // Something unreadable is no chats, not a crash; a chat with no turns isn't kept.
+    ChatLog bad;
+    bad.load("not json");
+    CHECK(bad.chats().empty());
+    bad.load(R"({"chats":[{"id":"x","turns":[]},{"id":"","turns":[["You","hi"]]},{"id":"ok","turns":[["You","hi"]]}]})");
+    CHECK(bad.chats().size() == 1 && bad.chats()[0].id == "ok");
+
+    // For another protocol: the words alone, starting with a question, each side in turn.
+    const Json plain = plainMessages({{"Claude", "Hello, how can I help?"}, {"You", "Weather?"}, {"Claude", "Checking."},
+                                      {"Claude", "Sunny."}, {"You", ""}, {"You", "Thanks"}});
+    CHECK(plain.size() == 3);
+    CHECK(plain[0]["role"].str() == "user" && plain[0]["content"].str() == "Weather?");
+    CHECK(plain[1]["role"].str() == "assistant" && plain[1]["content"].str() == "Checking.\n\nSunny.");
+    CHECK(plain[2]["role"].str() == "user" && plain[2]["content"].str() == "Thanks");
+    CHECK(plainMessages({}).size() == 0);
+}
+
 int main() {
     addresses();
     settings();
@@ -273,6 +346,7 @@ int main() {
     openai();
     streams();
     warmup();
+    kept();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;

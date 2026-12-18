@@ -393,6 +393,15 @@ void Conversation::clear() {
     if (!busy_) messages_ = Json::array();
 }
 
+Json Conversation::history() const { std::lock_guard l(m_); return messages_; }
+
+bool Conversation::restore(Json messages) {
+    std::lock_guard l(m_);
+    if (busy_ || !messages.isArray()) return false;
+    messages_ = std::move(messages);
+    return true;
+}
+
 void Conversation::ask(const std::string& text, Callbacks cb) {
     if (busy_.exchange(true)) return;
     cancelled_ = false;
@@ -418,16 +427,28 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
     }
     const std::string who = c.speaker;
     // The turn joins the history only if it completes: a failed request leaves
-    // the conversation as it was, so it can simply be asked again.
+    // the conversation as it was, so it can simply be asked again. Stopped, it
+    // joins with the words that were shown.
     messages.push(obj({{"role", "user"}, {"content", text}}));
+    std::string partial;   // this answer's words so far
+    const auto stopped = [&] {
+        if (const std::string said = trim(partial); !said.empty()) {
+            messages.push(obj({{"role", "assistant"}, {"content", said}}));
+            std::lock_guard l(m_);
+            messages_ = std::move(messages);
+        }
+        status("Stopped.");
+    };
 
     for (int round = 0; round < kMaxToolRounds; ++round) {
-        if (cancelled_) { status("Stopped."); return; }
+        if (cancelled_) { stopped(); return; }
+        partial.clear();
         Json body = c.protocol == Protocol::Anthropic ? anthropicRequest(c, kSystemPrompt, messages)
                                                       : openAiRequest(c, kSystemPrompt, messages, with_tools);
         body.set("stream", true);   // the words show as they're written
         bool shown = false;         // this answer's first words are on screen
         StreamReader stream(c.protocol, [&](const std::string& words) {
+            partial += words;
             if (!shown) {
                 const std::string first = trim(words);   // (it starts at its first word)
                 if (first.empty()) return;
@@ -441,7 +462,7 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
         HttpResult r = postJson(c.url, requestPath(c), requestHeaders(c), body.dump(), cancelled_,
                                 [&stream](std::string_view bytes) { stream.feed(bytes); });
         stream.finish();
-        if (cancelled_) { status("Stopped."); return; }
+        if (cancelled_) { stopped(); return; }
         if (!r.error.empty()) { status("Couldn't reach " + who + ": " + r.error); return; }
         if (r.status == 400 && c.protocol == Protocol::OpenAi && with_tools &&
             describeHttpError(r, who).find("tool") != std::string::npos) {
