@@ -91,22 +91,14 @@ int main(int /*argc*/, char* /*argv*/[]) {
     transcript->setFontSize(14.0f);
     transcript->setPlaceholder("Ask anything. For example: \"What's the weather?\", "
                                "\"Add lunch with Sam tomorrow at 12:30\", \"Find my notes about the router\".");
-    auto transcript_text = std::make_shared<std::string>();
-    auto append = [transcript, transcript_text](const std::string& who, const std::string& text) {
-        if (!transcript_text->empty()) *transcript_text += "\n\n";
-        *transcript_text += who.empty() ? text : who + ": " + text;
-        transcript->setText(*transcript_text);
-        transcript->select(transcript_text->size(), transcript_text->size());   // follow the end
+    // Read-only: it can be selected and copied from, not typed into. Text added at
+    // the end keeps a selection, and follows only when scrolled to the bottom.
+    transcript->setReadOnly(true);
+    auto append = [transcript](const std::string& who, const std::string& text) {
+        const std::string line = who.empty() ? text : who + ": " + text;
+        transcript->appendText(transcript->text().empty() ? line : "\n\n" + line);
     };
-    auto clear_transcript = [transcript, transcript_text] {
-        transcript_text->clear();
-        transcript->setText("");
-    };
-    // The transcript is a text field (so it wraps and can be copied from):
-    // typing into it is undone.
-    transcript->setOnChanged([transcript, transcript_text](const std::string& t) {
-        if (t != *transcript_text) transcript->setText(*transcript_text);
-    });
+    auto clear_transcript = [transcript] { transcript->setText(""); };
     auto transcript_scroll = std::make_shared<ScrollViewWidget>(transcript);
     transcript_scroll->setFlexGrow(1.0f);
 
