@@ -163,6 +163,26 @@ static StreamReader streamed(Protocol p, const std::string& wire, std::string& w
     return s;
 }
 
+static void warmup() {
+    ServerConfig c;
+    c.id = "llamacpp";
+    c.protocol = Protocol::OpenAi;
+    c.model = "m";
+    std::string why;
+    CHECK(parseUrl("http://localhost:8080/v1", c.url, why));
+    Json w, q;
+    CHECK(Json::parse(localWarmup(c), w));
+    CHECK(w["max_tokens"].num() == 1 && !w.has("stream") && w["messages"].size() == 2);
+    // The same start as a real question's request: the instructions and the tools.
+    q = openAiRequest(c, "x", parsed(R"([{"role":"user","content":"What's on today?"}])"), true);
+    CHECK(w["tools"].dump() == q["tools"].dump() && w["messages"][0]["role"].str() == "system");
+    CHECK(parseUrl("http://127.0.0.1:8080/v1", c.url, why) && !localWarmup(c).empty());
+    CHECK(parseUrl("http://192.168.1.20:11434/v1", c.url, why) && localWarmup(c).empty());   // another PC
+    CHECK(parseUrl("https://api.openai.com/v1", c.url, why) && localWarmup(c).empty());
+    c.protocol = Protocol::Anthropic;
+    CHECK(parseUrl("http://localhost:8080/v1", c.url, why) && localWarmup(c).empty());
+}
+
 static void streams() {
     // Claude: thinking, words, then a tool asked for with its input in pieces.
     std::string words;
@@ -252,6 +272,7 @@ int main() {
     anthropic();
     openai();
     streams();
+    warmup();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;

@@ -117,6 +117,13 @@ int main(int /*argc*/, char* /*argv*/[]) {
             return false;
         }
         const bool restarted = convo.configure(c);
+        // For a model on this PC, what it should read at login (see localWarmup).
+        if (const std::string warmup = localWarmup(c); !warmup.empty()) {
+            std::string old;
+            if (!storeRead("local-warmup.json", old) || old != warmup) (void)storeWrite("local-warmup.json", warmup);
+        } else {
+            (void)storeRemove("local-warmup.json");
+        }
         server_lbl->setText(std::string(presetFor(c.id).label) + " · " + shortModel(c));
         if (restarted) clear_transcript();
         if (announce)

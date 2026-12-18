@@ -180,6 +180,18 @@ Reply readOpenAi(const Json& resp) {
     return r;
 }
 
+std::string localWarmup(const ServerConfig& c) {
+    const std::string& h = c.url.host;   // this machine only (not one elsewhere on the network)
+    if (c.protocol != Protocol::OpenAi || !(h == "localhost" || h.starts_with("127."))) return "";
+    // A question's prompt starts with exactly this, so the server's cache of it is
+    // reused; the one-word question and one-word answer are thrown away.
+    Json msgs = Json::array();
+    msgs.push(obj({{"role", "user"}, {"content", "Hi"}}));
+    Json body = openAiRequest(c, kSystemPrompt, msgs, true);
+    body.set("max_tokens", 1);
+    return body.dump() + "\n";
+}
+
 std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::vector<ToolOutput>& outputs) {
     std::vector<Json> out;
     for (size_t i = 0; i < calls.size(); ++i)

@@ -44,6 +44,11 @@ Reply readOpenAi(const Json& response);
 // One "tool" message per result.
 std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::vector<ToolOutput>& outputs);
 
+// For a model on this PC: the request that has it read the instructions and tools
+// every question starts with, ahead of the first one (a login script sends it).
+// Empty for any other server.
+std::string localWarmup(const ServerConfig& c);
+
 std::vector<std::string> requestHeaders(const ServerConfig& c);
 std::string requestPath(const ServerConfig& c);
 
