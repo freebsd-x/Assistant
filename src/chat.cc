@@ -81,13 +81,25 @@ Reply readAnthropic(const Json& resp) {
     r.refused = stop == "refusal";
     r.cut_off = stop == "max_tokens";
     // The content goes back unchanged (thinking blocks included): the API
-    // checks that history is only ever appended to.
-    r.message = obj({{"role", "assistant"}, {"content", resp["content"]}});
-    for (const Json& block : resp["content"].items()) {
-        if (block["type"].str() == "text") r.text += block["text"].str();
-        else if (block["type"].str() == "tool_use" && stop == "tool_use")
+    // checks that history is only ever appended to. Except where a fallback model
+    // took over partway (a streamed answer keeps what came before; a `fallback`
+    // block marks the place): before the last such block only the words and the
+    // markers go back, and only the tools asked for after it are used.
+    const auto& blocks = resp["content"].items();
+    size_t boundary = 0;
+    for (size_t i = 0; i < blocks.size(); ++i)
+        if (blocks[i]["type"].str() == "fallback") boundary = i + 1;
+    Json content = Json::array();
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        const Json& block = blocks[i];
+        const std::string type = block["type"].str();
+        if (i < boundary && type != "text" && type != "fallback") continue;
+        content.push(block);
+        if (type == "text") r.text += block["text"].str();
+        else if (type == "tool_use" && stop == "tool_use")
             r.calls.push_back({block["id"].str(), block["name"].str(), block["input"], {}});
     }
+    r.message = obj({{"role", "assistant"}, {"content", std::move(content)}});
     r.text = trim(r.text);
     return r;
 }
@@ -176,6 +188,173 @@ std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::v
     return out;
 }
 
+
+// ── Answers streamed as they're written ───────────────────────────────────────
+
+StreamReader::StreamReader(Protocol p, std::function<void(const std::string&)> words)
+    : protocol_(p), words_(std::move(words)) {}
+
+void StreamReader::feed(std::string_view bytes) {
+    pending_.append(bytes);
+    size_t start = 0;
+    for (size_t nl; (nl = pending_.find('\n', start)) != std::string::npos; start = nl + 1) {
+        std::string_view line(pending_.data() + start, nl - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.empty()) {                       // the end of an event
+            if (has_data_) event(event_name_, data_);
+            event_name_.clear();
+            data_.clear();
+            has_data_ = false;
+            continue;
+        }
+        if (line.front() == ':') continue;        // a comment (keep-alive)
+        const size_t colon = line.find(':');
+        std::string_view field = line.substr(0, colon);
+        std::string_view value = colon == std::string_view::npos ? std::string_view{} : line.substr(colon + 1);
+        if (!value.empty() && value.front() == ' ') value.remove_prefix(1);
+        if (field == "event") {
+            event_name_ = value;
+        } else if (field == "data") {
+            if (has_data_) data_ += '\n';
+            data_ += value;
+            has_data_ = true;
+        }
+    }
+    pending_.erase(0, start);
+}
+
+void StreamReader::finish() {
+    if (!pending_.empty()) feed("\n");
+    if (has_data_) event(event_name_, data_);
+    has_data_ = false;
+    data_.clear();
+}
+
+void StreamReader::event(const std::string& name, const std::string& data) {
+    if (data == "[DONE]") { ++events_; return; }
+    Json e;
+    if (!Json::parse(data, e) || !e.isObject()) return;   // not part of an answer
+    ++events_;
+    if (name == "error" || e["type"].str() == "error" || e.has("error")) {
+        const Json& err = e["error"];
+        error_ = err.isString() ? err.str() : !err["message"].str().empty() ? err["message"].str() : "error";
+        return;
+    }
+    if (protocol_ == Protocol::Anthropic) anthropicEvent(e);
+    else openAiEvent(e);
+}
+
+StreamReader::Block& StreamReader::block(size_t i) {
+    if (i >= blocks_.size()) blocks_.resize(i + 1);
+    return blocks_[i];
+}
+
+void StreamReader::anthropicEvent(const Json& e) {
+    const std::string type = e["type"].str();
+    const auto index = static_cast<size_t>(e["index"].num());
+    if (type == "message_start") {
+        message_ = e["message"].isObject() ? e["message"] : Json::object();
+        blocks_.clear();
+    } else if (type == "content_block_start") {
+        block(index).start = e["content_block"];
+    } else if (type == "content_block_delta") {
+        Block& b = block(index);
+        const Json& d = e["delta"];
+        const std::string kind = d["type"].str();
+        if (kind == "text_delta") {
+            b.text += d["text"].str();
+            if (words_) words_(d["text"].str());
+        } else if (kind == "thinking_delta") {
+            b.thinking += d["thinking"].str();
+        } else if (kind == "signature_delta") {
+            b.signature = d["signature"].str();
+            b.signed_ = true;
+        } else if (kind == "input_json_delta") {
+            b.input_json += d["partial_json"].str();
+        } else if (kind == "citations_delta") {
+            b.citations.push_back(d["citation"]);
+        }
+    } else if (type == "message_delta") {
+        if (e["delta"].has("stop_reason")) stop_reason_ = e["delta"]["stop_reason"];
+        if (e["delta"].has("stop_details")) stop_details_ = e["delta"]["stop_details"];
+    }
+}
+
+void StreamReader::openAiEvent(const Json& e) {
+    const Json& choice = e["choices"][0];
+    if (!choice.isObject()) return;   // (a closing usage report has none)
+    const Json& delta = choice["delta"];
+    if (delta["content"].isString() && !delta["content"].str().empty()) {
+        text_ += delta["content"].str();
+        if (words_) words_(delta["content"].str());
+    }
+    for (const Json& tc : delta["tool_calls"].items()) {
+        // Calls are numbered; a server that doesn't number them sends each whole.
+        size_t i;
+        if (tc["index"].isNumber()) {
+            i = static_cast<size_t>(tc["index"].num());
+        } else {
+            const std::string& id = tc["id"].str();
+            i = calls_.size();
+            if (id.empty() && !calls_.empty()) i = calls_.size() - 1;
+            for (size_t k = 0; k < calls_.size(); ++k)
+                if (!id.empty() && calls_[k].id == id) i = k;
+        }
+        if (i >= calls_.size()) calls_.resize(i + 1);
+        Call& c = calls_[i];
+        if (!tc["id"].str().empty()) c.id = tc["id"].str();
+        if (c.name.empty()) c.name = tc["function"]["name"].str();
+        const Json& args = tc["function"]["arguments"];
+        if (args.isString()) c.args += args.str();
+        else if (args.isObject()) c.args_object = args;
+    }
+    if (choice["finish_reason"].isString()) finish_ = choice["finish_reason"];
+}
+
+Json StreamReader::response() const {
+    if (protocol_ == Protocol::Anthropic) {
+        Json content = Json::array();
+        for (const Block& b : blocks_) {
+            if (!b.start.isObject()) continue;
+            Json block = b.start;
+            const std::string type = block["type"].str();
+            if (type == "text") {
+                block.set("text", block["text"].str() + b.text);
+                if (!b.citations.empty()) {
+                    Json cites = block["citations"].isArray() ? block["citations"] : Json::array();
+                    for (const Json& c : b.citations) cites.push(c);
+                    block.set("citations", std::move(cites));
+                }
+            } else if (type == "thinking") {
+                block.set("thinking", block["thinking"].str() + b.thinking);
+                if (b.signed_) block.set("signature", b.signature);
+            } else if (type == "tool_use" || type == "server_tool_use") {
+                Json input;
+                if (!b.input_json.empty() && Json::parse(b.input_json, input) && input.isObject()) block.set("input", std::move(input));
+                else if (!block["input"].isObject()) block.set("input", Json::object());
+            }
+            content.push(std::move(block));
+        }
+        Json msg = message_;
+        msg.set("content", std::move(content));
+        msg.set("stop_reason", stop_reason_);
+        if (!stop_details_.isNull()) msg.set("stop_details", stop_details_);
+        return msg;
+    }
+    Json msg = obj({{"role", "assistant"}, {"content", text_}});
+    if (!calls_.empty()) {
+        Json calls = Json::array();
+        for (const Call& c : calls_)
+            calls.push(obj({{"id", c.id}, {"type", "function"},
+                            {"function", obj({{"name", c.name},
+                                              {"arguments", c.args_object.isObject() ? c.args_object : Json(c.args)}})}}));
+        msg.set("tool_calls", std::move(calls));
+    }
+    Json choices = Json::array();
+    choices.push(obj({{"finish_reason", finish_}, {"message", std::move(msg)}}));
+    return obj({{"choices", std::move(choices)}});
+}
+
 // ── The conversation ──────────────────────────────────────────────────────────
 
 bool Conversation::configure(const ServerConfig& c) {
@@ -232,9 +411,24 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
 
     for (int round = 0; round < kMaxToolRounds; ++round) {
         if (cancelled_) { status("Stopped."); return; }
-        const Json body = c.protocol == Protocol::Anthropic ? anthropicRequest(c, kSystemPrompt, messages)
-                                                            : openAiRequest(c, kSystemPrompt, messages, with_tools);
-        HttpResult r = postJson(c.url, requestPath(c), requestHeaders(c), body.dump(), cancelled_);
+        Json body = c.protocol == Protocol::Anthropic ? anthropicRequest(c, kSystemPrompt, messages)
+                                                      : openAiRequest(c, kSystemPrompt, messages, with_tools);
+        body.set("stream", true);   // the words show as they're written
+        bool shown = false;         // this answer's first words are on screen
+        StreamReader stream(c.protocol, [&](const std::string& words) {
+            if (!shown) {
+                const std::string first = trim(words);   // (it starts at its first word)
+                if (first.empty()) return;
+                shown = true;
+                const std::string lead = words.substr(words.find(first.front()));
+                fbx::xkit::XApplication::post([f = cb.say, who, lead] { f(who, lead); });
+            } else {
+                fbx::xkit::XApplication::post([f = cb.more, words] { f(words); });
+            }
+        });
+        HttpResult r = postJson(c.url, requestPath(c), requestHeaders(c), body.dump(), cancelled_,
+                                [&stream](std::string_view bytes) { stream.feed(bytes); });
+        stream.finish();
         if (cancelled_) { status("Stopped."); return; }
         if (!r.error.empty()) { status("Couldn't reach " + who + ": " + r.error); return; }
         if (r.status == 400 && c.protocol == Protocol::OpenAi && with_tools &&
@@ -248,13 +442,15 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
         }
         if (r.status < 200 || r.status >= 300) { status(describeHttpError(r, who)); return; }
 
+        if (!stream.error().empty()) { status(who + " had a problem: " + stream.error()); return; }
         Json resp;
-        if (!Json::parse(r.body, resp)) { status(who + "'s answer couldn't be read."); return; }
+        if (stream.streamed()) resp = stream.response();
+        else if (!Json::parse(r.body, resp)) { status(who + "'s answer couldn't be read."); return; }   // (sent whole)
         Reply reply = c.protocol == Protocol::Anthropic ? readAnthropic(resp) : readOpenAi(resp);
         if (!reply.error.empty()) { status(who + ": " + reply.error + "."); return; }
         if (reply.refused) { status(who + " declined to answer that."); return; }
         messages.push(reply.message);
-        if (!reply.text.empty())
+        if (!reply.text.empty() && !shown)
             fbx::xkit::XApplication::post([f = cb.say, who, t = reply.text] { f(who, t); });
         if (reply.cut_off) status("(The answer was cut off: it ran too long.)");
         if (reply.calls.empty()) {

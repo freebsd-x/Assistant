@@ -40,8 +40,19 @@ curl_socket_t openBrokered(void* data, curlsocktype, curl_sockaddr*) {
 
 int alreadyConnected(void*, curl_socket_t, curlsocktype) { return CURL_SOCKOPT_ALREADY_CONNECTED; }
 
-size_t collect(char* ptr, size_t sz, size_t n, std::string* out) {
-    out->append(ptr, sz * n);
+struct Sink {
+    CURL*        curl = nullptr;
+    std::string* body = nullptr;
+    const std::function<void(std::string_view)>* on_data = nullptr;
+};
+
+size_t collect(char* ptr, size_t sz, size_t n, Sink* sink) {
+    sink->body->append(ptr, sz * n);
+    if (*sink->on_data) {
+        long status = 0;
+        curl_easy_getinfo(sink->curl, CURLINFO_RESPONSE_CODE, &status);
+        if (status >= 200 && status < 300) (*sink->on_data)(std::string_view(ptr, sz * n));
+    }
     return sz * n;
 }
 
@@ -64,7 +75,8 @@ void prepareHttp() {
 }
 
 HttpResult postJson(const Url& server, const std::string& path, const std::vector<std::string>& headers,
-                    const std::string& body, const std::atomic<bool>& cancelled) {
+                    const std::string& body, const std::atomic<bool>& cancelled,
+                    const std::function<void(std::string_view)>& on_data) {
     HttpResult res;
     CURL* curl = curl_easy_init();
     if (!curl) { res.error = "couldn't start a connection"; return res; }
@@ -94,8 +106,9 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    Sink sink{curl, &res.body, &on_data};
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, collect);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 900L);   // a local model on a CPU can take minutes
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION,

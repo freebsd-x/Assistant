@@ -140,7 +140,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     stop_btn->setPadding(8.0f);
     stop_btn->setEnabled(false);
 
-    auto send = [input, append, status, send_btn, stop_btn] {
+    auto send = [input, append, transcript, status, send_btn, stop_btn] {
         std::string text = trim(input->text());
         if (text.empty() || convo.busy()) return;
         if (!convo.configured()) { status->setText("Choose an AI server first: press Settings."); return; }
@@ -151,6 +151,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
         stop_btn->setEnabled(true);
         convo.ask(text, Callbacks{
             [append, status](const std::string& who, const std::string& said) { append(who, said); status->setText("Thinking…"); },
+            [transcript](const std::string& more) { transcript->appendText(more); },
             [status](const std::string& s) { status->setText(s); },
             [status, send_btn, stop_btn] {
                 if (status->text().ends_with("…")) status->setText("");

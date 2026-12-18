@@ -155,11 +155,103 @@ static void openai() {
     CHECK(!readOpenAi(parsed(R"({"error":{"message":"no"}})")).error.empty());
 }
 
+// Feeds a stream in small pieces, as a network would (cut mid-line, mid-event).
+static StreamReader streamed(Protocol p, const std::string& wire, std::string& words, size_t piece = 7) {
+    StreamReader s(p, [&words](const std::string& w) { words += w; });
+    for (size_t i = 0; i < wire.size(); i += piece) s.feed(std::string_view(wire).substr(i, piece));
+    s.finish();
+    return s;
+}
+
+static void streams() {
+    // Claude: thinking, words, then a tool asked for with its input in pieces.
+    std::string words;
+    StreamReader s = streamed(Protocol::Anthropic,
+        "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\r\n\r\n"
+        ": keep-alive\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me \"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"check.\"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"create_note\",\"input\":{}}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"title\\\": \\\"Sh\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"op\\\"}\"}}\n\n"
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n"
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_details\":null}}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", words);
+    CHECK(s.streamed() && s.error().empty() && words == "Let me check.");
+    Reply r = readAnthropic(s.response());
+    CHECK(r.error.empty() && r.text == "Let me check." && r.calls.size() == 1);
+    CHECK(r.calls[0].id == "toolu_1" && r.calls[0].input["title"].str() == "Shop");
+    CHECK(r.message["content"].size() == 3 && r.message["content"][0]["signature"].str() == "sig");
+    CHECK(r.message["content"][2]["input"]["title"].str() == "Shop");
+
+    // A fallback model took over partway: the words stay, the tool asked for before
+    // the switch isn't used and doesn't go back, nor does the thinking.
+    words.clear();
+    s = streamed(Protocol::Anthropic,
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"a\"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"Part \"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_old\",\"name\":\"get_weather\",\"input\":{}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"fallback\",\"model\":\"claude-opus-4-8\"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"text_delta\",\"text\":\"one.\"}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_new\",\"name\":\"get_current_time\",\"input\":{}}}\n\n"
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n", words, 13);
+    r = readAnthropic(s.response());
+    CHECK(r.text == "Part one." && r.calls.size() == 1 && r.calls[0].id == "toolu_new" && r.calls[0].input.isObject());
+    CHECK(r.message["content"].size() == 4 && r.message["content"][0]["text"].str() == "Part " &&
+          r.message["content"][1]["type"].str() == "fallback" && r.message["content"][3]["id"].str() == "toolu_new");
+
+    // An error in the stream (the server overloaded partway), and an answer sent whole.
+    words.clear();
+    s = streamed(Protocol::Anthropic, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", words);
+    CHECK(s.error() == "Overloaded");
+    s = streamed(Protocol::Anthropic, R"({"stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]})", words);
+    CHECK(!s.streamed() && words.empty());
+
+    // Chat completions: words, then two calls numbered and in pieces (llama.cpp, OpenAI).
+    words.clear();
+    s = streamed(Protocol::OpenAi,
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" Hello\"}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there.\"}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"create_note\",\"arguments\":\"\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"title\\\":\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"t\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_current_time\",\"arguments\":\"{}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+        "data: {\"choices\":[],\"usage\":{\"total_tokens\":9}}\n\n"
+        "data: [DONE]\n\n", words, 5);
+    CHECK(s.streamed() && words == " Hello there.");
+    r = readOpenAi(s.response());
+    CHECK(r.text == "Hello there." && r.calls.size() == 2 && r.calls[0].id == "call_a" && r.calls[0].input["title"].str() == "t");
+    CHECK(r.calls[1].name == "get_current_time" && r.message["tool_calls"].size() == 2);
+
+    // Unnumbered calls, each sent whole, arguments as an object (Ollama); the end of the
+    // stream without a closing blank line.
+    words.clear();
+    s = streamed(Protocol::OpenAi,
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"get_weather\",\"arguments\":{}}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c2\",\"function\":{\"name\":\"search_notes\",\"arguments\":{\"query\":\"x\"}}}]},\"finish_reason\":\"tool_calls\"}]}", words);
+    r = readOpenAi(s.response());
+    CHECK(r.calls.size() == 2 && r.calls[0].id == "c1" && r.calls[1].input["query"].str() == "x");
+
+    s = streamed(Protocol::OpenAi, "data: {\"error\":{\"message\":\"model not loaded\"}}\n\n", words);
+    CHECK(s.error() == "model not loaded");
+    words.clear();
+    s = streamed(Protocol::OpenAi, R"({"choices":[{"finish_reason":"stop","message":{"content":"whole"}}]})", words);
+    CHECK(!s.streamed() && words.empty());   // sent whole: read as before
+}
+
 int main() {
     addresses();
     settings();
     anthropic();
     openai();
+    streams();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;

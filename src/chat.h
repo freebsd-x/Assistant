@@ -11,6 +11,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace assistant {
@@ -46,10 +47,59 @@ std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::v
 std::vector<std::string> requestHeaders(const ServerConfig& c);
 std::string requestPath(const ServerConfig& c);
 
+// ── Answers streamed as they're written ───────────────────────────────────────
+
+// Reads a streamed answer (server-sent events) from the bytes as they arrive and
+// builds the answer the server would have sent whole, for readAnthropic or
+// readOpenAi; the words go to `words` as they come.
+class StreamReader {
+public:
+    StreamReader(Protocol p, std::function<void(const std::string&)> words);
+    void feed(std::string_view bytes);
+    void finish();                                  // the stream ended
+    [[nodiscard]] bool streamed() const { return events_ > 0; }   // false: the server answered whole
+    [[nodiscard]] const std::string& error() const { return error_; }   // an error sent in the stream
+    [[nodiscard]] Json response() const;
+
+private:
+    struct Block {                  // a Claude content block, as it's filled in
+        Json start;
+        std::string text, thinking, signature, input_json;
+        bool signed_ = false;
+        std::vector<Json> citations;
+    };
+    struct Call {                   // a chat-completions tool call, as it's filled in
+        std::string id, name, args;
+        Json args_object;           // (Ollama sends an object)
+    };
+    void event(const std::string& name, const std::string& data);
+    void anthropicEvent(const Json& e);
+    void openAiEvent(const Json& e);
+    Block& block(size_t i);
+
+    Protocol protocol_;
+    std::function<void(const std::string&)> words_;
+    std::string pending_, event_name_, data_;
+    bool has_data_ = false;
+    int events_ = 0;
+    std::string error_;
+    // Claude
+    Json message_ = Json::object();
+    std::vector<Block> blocks_;
+    Json stop_reason_, stop_details_;
+    // chat completions
+    std::string text_;
+    std::vector<Call> calls_;
+    Json finish_;
+};
+
 // ── The conversation ──────────────────────────────────────────────────────────
 
 struct Callbacks {
+    // A new answer starting (`said`: its first words) and, when it's streamed,
+    // the words that follow it.
     std::function<void(const std::string& speaker, const std::string& said)> say;
+    std::function<void(const std::string& more)> more;
     std::function<void(const std::string&)> status;   // "checking the weather…", errors
     std::function<void()> finished;
 };
