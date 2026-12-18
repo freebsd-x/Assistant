@@ -39,11 +39,13 @@ readable only by you.
 
 ## Voice
 
-Press **Speak**, talk, then press **Done** (it stops by itself after 30
-seconds). What you said is turned into text on this computer with whisper.cpp,
-put in the box and sent. Your voice never leaves the machine; only the text
-goes to the AI server. Korean and English both work with the multilingual
-models.
+Press **Speak** and talk. When you pause for a little over a second it stops
+listening by itself (or press **Done**); it also gives up if nobody speaks for 8
+seconds, and stops at 30 seconds. It goes by how much louder than the room your
+voice is, so a fan or a hum doesn't keep it listening. What you said is turned
+into text on this computer with whisper.cpp, put in the box and sent. Your
+voice never leaves the machine; only the text goes to the AI server. Korean and
+English both work with the multilingual models.
 
 It needs whisper.cpp and a speech model, once:
 
@@ -89,6 +91,7 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 | `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
 | `src/tools.cc` | what the AI may do here: time, weather, notes, calendar |
 | `src/voice.cc` | microphone and whisper.cpp |
+| `src/endpoint.h` | when listening stops by itself: speech, then a pause |
 | `src/store.cc` | the private folder |
 
 One question runs on a worker thread: when the AI asks for a tool, the app

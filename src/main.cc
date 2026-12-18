@@ -201,15 +201,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 const bool muted = st.muted_ != 0;
                 XApplication::post([muted, status, speak_label, finish_ptr] {
                     if (muted) { status->setText("The microphone is muted (Quick Settings)."); return; }
-                    // At the limit it stops by itself: carry on as if Done was pressed.
-                    const auto at_limit = [speak_label, finish_ptr] {
+                    // When they stop talking (or at the limit) it stops by itself:
+                    // carry on as if Done was pressed.
+                    const auto stopped = [speak_label, finish_ptr] {
                         XApplication::post([speak_label, finish_ptr] {
                             if (speak_label->text() == "Done") (*finish_ptr)();
                         });
                     };
-                    if (!voice.start(at_limit)) { status->setText("Couldn't start listening."); return; }
+                    if (!voice.start(stopped)) { status->setText("Couldn't start listening."); return; }
                     speak_label->setText("Done");
-                    status->setText("Listening… press Done when you've finished (up to 30 seconds).");
+                    status->setText("Listening… it stops when you pause (or press Done).");
                 });
             });
     });

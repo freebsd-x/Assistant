@@ -27,9 +27,11 @@ public:
 
     [[nodiscard]] bool recording() const;
 
-    // Starts recording on a worker thread. False if it couldn't start. At
-    // kMaxSeconds it stops by itself and calls `at_limit` (on that thread).
-    bool start(std::function<void()> at_limit);
+    // Starts recording on a worker thread. False if it couldn't start. It stops
+    // by itself once the speaker has gone quiet after speaking, when nobody
+    // speaks at all (see Endpoint), or at kMaxSeconds, and then calls `stopped`
+    // (on that thread).
+    bool start(std::function<void()> stopped);
     // Stops recording and turns what was heard into text on a worker thread;
     // `done(text, error)` runs on that thread: post it to the UI yourself.
     void stopAndTranscribe(std::function<void(std::string text, std::string error)> done);

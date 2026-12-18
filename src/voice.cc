@@ -1,4 +1,5 @@
 #include "voice.h"
+#include "endpoint.h"
 
 #include <whisper.h>
 
@@ -40,6 +41,7 @@ struct State {
 
     std::atomic<bool> recording{false};
     std::atomic<bool> stop{false};
+    std::atomic<bool> nobody_spoke{false};   // it stopped by itself, hearing no one
     std::thread recorder;
     std::vector<int16_t> heard;   // at `rate`, guarded by m
 
@@ -110,11 +112,12 @@ std::vector<float> toWhisper(const std::vector<int16_t>& in, int rate) {
     return out;
 }
 
-void recordLoop(std::function<void()> at_limit) {
+void recordLoop(std::function<void()> stopped) {
     State& s = state();
     const size_t max_samples = static_cast<size_t>(s.rate) * Voice::kMaxSeconds;
     int16_t buf[2048];
-    bool limit = false;
+    bool by_itself = false;
+    Endpoint endpoint(s.rate);
     while (!s.stop.load()) {
         pollfd p{s.mic, POLLIN, 0};
         const int rc = ::poll(&p, 1, 100);
@@ -123,13 +126,21 @@ void recordLoop(std::function<void()> at_limit) {
         const ssize_t n = ::read(s.mic, buf, sizeof(buf));
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) break;
+        const size_t got = static_cast<size_t>(n) / sizeof(int16_t);
         std::lock_guard l(s.m);
-        s.heard.insert(s.heard.end(), buf, buf + n / static_cast<ssize_t>(sizeof(int16_t)));
-        if (s.heard.size() >= max_samples) { limit = true; break; }   // long enough: stop listening
+        s.heard.insert(s.heard.end(), buf, buf + got);
+        if (s.heard.size() >= max_samples) { by_itself = true; break; }   // long enough: stop listening
+        // They've finished speaking (or never started): stop listening.
+        const Endpoint::Heard heard = endpoint.feed(buf, got);
+        if (heard != Endpoint::Heard::Listening) {
+            s.nobody_spoke = heard == Endpoint::Heard::Nothing;
+            by_itself = true;
+            break;
+        }
     }
     (void)::ioctl(s.mic, SNDCTL_DSP_HALT_INPUT, nullptr);   // the device stops capturing
     s.recording = false;
-    if (limit && at_limit) at_limit();
+    if (by_itself && stopped) stopped();
 }
 
 void joinRecorder() {
@@ -188,7 +199,7 @@ void Voice::prepare(int model_dir) {
 
 bool Voice::recording() const { return state().recording.load(); }
 
-bool Voice::start(std::function<void()> at_limit) {
+bool Voice::start(std::function<void()> stopped) {
     State& s = state();
     if (!available_ || s.recording.load()) return false;
     joinRecorder();   // a finished one
@@ -197,8 +208,9 @@ bool Voice::start(std::function<void()> at_limit) {
         s.heard.clear();
     }
     s.stop = false;
+    s.nobody_spoke = false;
     s.recording = true;
-    s.recorder = std::thread(recordLoop, std::move(at_limit));
+    s.recorder = std::thread(recordLoop, std::move(stopped));
     return true;
 }
 
@@ -216,6 +228,8 @@ void Voice::stopAndTranscribe(std::function<void(std::string, std::string)> done
         std::lock_guard l(s.m);
         heard.swap(s.heard);
     }
+    // (In a noisy room the recording isn't silent, and whisper would make up words.)
+    if (s.nobody_spoke.exchange(false)) { done({}, "Didn't hear anyone speak: is the microphone on?"); return; }
     transcribe(toWhisper(heard, s.rate), std::move(done));
 }
 

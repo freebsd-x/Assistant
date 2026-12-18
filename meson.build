@@ -21,6 +21,7 @@ executable('assistant', assistant_srcs,
                   dependency('libcurl'), dependency('threads'), whisper_dep])
 
 test_json = executable('json_test', 'tests/json_test.cc')
+test('endpoint', executable('endpoint_test', 'tests/endpoint_test.cc'))
 test('json', test_json)
 test('chat', executable('chat_test', 'tests/chat_test.cc', 'src/chat.cc', 'src/http.cc', 'src/servers.cc',
                         'src/store.cc', 'src/tools.cc',
