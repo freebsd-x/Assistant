@@ -1,0 +1,99 @@
+# Assistant
+
+Ask an AI in plain words, typed or spoken, from the FreeBSD-X desktop. It can
+check the time and the weather, search and add notes, and add calendar events.
+
+## Choose the AI server
+
+Press **Settings** and pick a server:
+
+| Server | What it needs | Cost |
+|---|---|---|
+| Claude (Anthropic) | a Claude API key (platform.claude.com) | per use; model list with prices in Settings |
+| ChatGPT (OpenAI) | an OpenAI API key and a model name | per use, OpenAI's prices |
+| Gemini (Google) | a Gemini API key (Google AI Studio) and a model name | per use or free tier, Google's prices |
+| Ollama on this PC | Ollama running, a model pulled (`ollama pull …`) | free |
+| llama.cpp on this PC | `llama-server` running | free |
+| Other server (OpenAI-style or Claude-style) | its address, model and key if any | depends |
+
+For Claude the models are listed (Haiku 5.5 is the default). For the others,
+type the model's name as the provider lists it.
+
+The first time the Assistant connects to a server, the desktop asks you to
+allow it ("Assistant would like to send and receive data with: …"). The desktop
+itself names no AI server: it only lets the Assistant reach servers you've
+agreed to (kept in the desktop setting `network.servers.com.freebsdx.assistant`).
+If you say no, the Assistant's network access is turned off; turn it back on in
+Settings, Privacy.
+
+Addresses must use https://, except for this computer or your local network
+(`localhost`, `192.168.…`, `*.lan`), where http:// is allowed. Ports: 443, or
+1024 and up.
+
+Changing to a different server starts a new chat; changing only the model or
+key keeps it. A local model that can't use tools still answers, but can't
+check your notes, calendar or weather.
+
+Settings, including keys, are kept in `~/.freebsdx-assistant/settings.json`,
+readable only by you.
+
+## Voice
+
+Press **Speak**, talk, then press **Done** (it stops by itself after 30
+seconds). What you said is turned into text on this computer with whisper.cpp,
+put in the box and sent. Your voice never leaves the machine; only the text
+goes to the AI server. Korean and English both work with the multilingual
+models.
+
+It needs whisper.cpp and a speech model, once:
+
+```sh
+sudo pkg install whisper.cpp
+whisper.cpp-download-ggml-model.sh base ~/.freebsdx-assistant   # 142 MB
+```
+
+`base` is a good start. `small` (466 MB) hears Korean noticeably better but
+takes longer; `tiny` (75 MB) is quickest. The app uses the best one it finds
+(small, base, tiny, then the English-only `.en` ones). Restart the Assistant
+after adding one. It respects the desktop's microphone switch: while the mic is
+muted it won't listen. The app is built with voice only when whisper.cpp is
+installed (`-Dvoice=disabled` leaves it out).
+
+## Build
+
+```sh
+meson setup build && ninja -C build
+meson test -C build          # json, chat
+./bundle.sh                  # install it for you; restart the desktop to see it
+```
+
+Inside the source tree, before the SDK is installed:
+
+```sh
+R=/path/to/freebsd-x
+PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
+  -Dcpp_args="-isystem$R/include -isystem$R/sdk/xkit/include -isystem$R/sdk/xrender/include -isystem$R/core/xserver/include" \
+  -Dcpp_link_args="-Wl,-rpath,$R/out"
+```
+
+`build/voice_test MODEL_DIR speech.wav "words"` checks voice on a recording
+(16 kHz mono WAV) without the microphone.
+
+## How it works
+
+| File | What it does |
+|---|---|
+| `src/main.cc` | the window: conversation, Settings, Speak |
+| `src/servers.cc` | the servers offered, addresses, saved settings |
+| `src/chat.cc` | the conversation, and the two ways of speaking to servers: Claude's Messages API and the chat-completions API |
+| `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
+| `src/tools.cc` | what the AI may do here: time, weather, notes, calendar |
+| `src/voice.cc` | microphone and whisper.cpp |
+| `src/store.cc` | the private folder |
+
+One question runs on a worker thread: when the AI asks for a tool, the app
+calls the desktop service on the UI thread, sends the result back, and repeats
+until it answers (at most 12 rounds). With Claude it uses medium effort and,
+except for Haiku, refusal fallbacks. Stop cancels the request in flight.
+
+Part of **FreeBSD-X**. Released under the MIT License — see [LICENSE](LICENSE).

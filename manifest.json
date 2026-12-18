@@ -1,0 +1,12 @@
+{
+  "name": "Assistant",
+  "version": "0.1.0",
+  "identifier": "com.freebsdx.assistant",
+  "executable": "bin/assistant",
+  "icon": "Resources/icon.svg",
+  "permissions": [
+    "com.freebsdx.permission.UI"
+  ],
+  "mime_types": [],
+  "servers": "user"
+}

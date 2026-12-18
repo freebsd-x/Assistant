@@ -1,0 +1,187 @@
+#include "servers.h"
+
+#include <cctype>
+#include <cstdio>
+
+namespace assistant {
+
+const std::vector<Preset>& presets() {
+    static const std::vector<Preset> p = {
+        {"anthropic", "Claude (Anthropic)", "Claude", Protocol::Anthropic, "https://api.anthropic.com/v1", true,
+         "Claude API key (sk-ant-…)", ""},
+        {"openai", "ChatGPT (OpenAI)", "ChatGPT", Protocol::OpenAi, "https://api.openai.com/v1", true,
+         "OpenAI API key (sk-…)", "Model name, from OpenAI's model list"},
+        {"gemini", "Gemini (Google)", "Gemini", Protocol::OpenAi,
+         "https://generativelanguage.googleapis.com/v1beta/openai", true,
+         "Gemini API key, from Google AI Studio", "Model name, from Google's Gemini model list"},
+        {"ollama", "Ollama on this PC", "Assistant", Protocol::OpenAi, "http://localhost:11434/v1", false,
+         "No key needed", "A model you've pulled (ollama list)"},
+        {"llamacpp", "llama.cpp on this PC", "Assistant", Protocol::OpenAi, "http://localhost:8080/v1", false,
+         "No key needed", "Any name: the server runs one model"},
+        {"custom-openai", "Other server (OpenAI-style)", "Assistant", Protocol::OpenAi, "", false,
+         "API key, if the server needs one", "Model name"},
+        {"custom-anthropic", "Other server (Claude-style)", "Assistant", Protocol::Anthropic, "", false,
+         "API key, if the server needs one", "Model name"},
+    };
+    return p;
+}
+
+const Preset& presetFor(const std::string& id) {
+    for (const Preset& p : presets())
+        if (id == p.id) return p;
+    return presets().front();
+}
+
+const std::vector<ClaudeModel>& claudeModels() {
+    // Prices per million tokens (input / output), as of December 2026.
+    static const std::vector<ClaudeModel> m = {
+        {"claude-haiku-5-5", "Haiku 5.5 — fastest, cheapest, the default ($0.10 / $0.50)", false},
+        {"claude-sonnet-5-5", "Sonnet 5.5 — balanced ($2 / $10)", true},
+        {"claude-opus-5-5", "Opus 5.5 — smart ($4 / $20)", true},
+        {"claude-fable-5-2", "Fable 5.2 — most capable ($8 / $40)", true},
+    };
+    return m;
+}
+
+bool isLocalHost(const std::string& host) {
+    if (host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") ||
+        host.ends_with(".lan") || host.ends_with(".home") || host.ends_with(".internal"))
+        return true;
+    // IPv4: this machine and the private ranges.
+    unsigned a, b, c, d;
+    char tail;
+    if (std::sscanf(host.c_str(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 || a > 255 || b > 255 || c > 255 || d > 255)
+        return false;
+    return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+}
+
+bool parseUrl(const std::string& text_in, Url& out, std::string& why) {
+    std::string text = text_in;
+    while (!text.empty() && (text.back() == '/' || text.back() == ' ')) text.pop_back();
+    while (!text.empty() && text.front() == ' ') text.erase(0, 1);
+    Url u;
+    std::string rest;
+    std::string lower = text.substr(0, 8);
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower.starts_with("https://")) { u.https = true; rest = text.substr(8); u.port = 443; }
+    else if (lower.starts_with("http://")) { u.https = false; rest = text.substr(7); u.port = 80; }
+    else { why = "The address must start with https:// (or http:// for this computer or your network)."; return false; }
+
+    const size_t slash = rest.find('/');
+    std::string authority = rest.substr(0, slash);
+    u.path = slash == std::string::npos ? "" : rest.substr(slash);
+    if (authority.empty() || authority.find_first_of("@[]?#") != std::string::npos) {
+        why = "That isn't a server address.";
+        return false;
+    }
+    if (const size_t colon = authority.find(':'); colon != std::string::npos) {
+        const std::string digits = authority.substr(colon + 1);
+        authority.resize(colon);
+        if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos ||
+            std::stoul(digits) > 65535) {
+            why = "The port in the address isn't a number from 1 to 65535.";
+            return false;
+        }
+        u.port = static_cast<uint16_t>(std::stoul(digits));
+    }
+    for (char& c : authority) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') {
+            why = "That isn't a server address.";
+            return false;
+        }
+    }
+    if (authority.size() > 63 || authority.front() == '.' || authority.back() == '.') {
+        why = "That isn't a server address.";
+        return false;
+    }
+    u.host = authority;
+    if (u.port != 443 && u.port < 1024) {
+        why = "The desktop allows port 443, or 1024 and up.";
+        return false;
+    }
+    if (!u.https && !isLocalHost(u.host)) {
+        why = "Use https:// for a server on the internet: http:// would send your key unprotected.";
+        return false;
+    }
+    for (char c : u.path)
+        if (static_cast<unsigned char>(c) <= 0x20 || c == '?' || c == '#') {
+            why = "The address's path can't have spaces, '?' or '#'.";
+            return false;
+        }
+    out = u;
+    return true;
+}
+
+std::string urlText(const Url& u) {
+    const bool default_port = (u.https && u.port == 443) || (!u.https && u.port == 80);
+    return std::string(u.https ? "https://" : "http://") + u.host +
+           (default_port ? "" : ":" + std::to_string(u.port)) + u.path;
+}
+
+ServerSettings& Settings::of(const std::string& id) {
+    for (auto& [k, v] : by_server)
+        if (k == id) return v;
+    by_server.emplace_back(id, ServerSettings{});
+    return by_server.back().second;
+}
+
+ServerSettings Settings::get(const std::string& id) const {
+    for (const auto& [k, v] : by_server)
+        if (k == id) return v;
+    return {};
+}
+
+Json Settings::toJson() const {
+    Json j = Json::object();
+    j.set("server", server);
+    Json all = Json::object();
+    for (const auto& [id, s] : by_server) {
+        Json o = Json::object();
+        if (!s.url.empty()) o.set("url", s.url);
+        if (!s.model.empty()) o.set("model", s.model);
+        if (!s.key.empty()) o.set("key", s.key);
+        all.set(id, std::move(o));
+    }
+    j.set("servers", std::move(all));
+    return j;
+}
+
+Settings Settings::fromJson(const Json& j) {
+    Settings s;
+    if (!j["server"].str().empty()) s.server = presetFor(j["server"].str()).id;
+    for (const auto& [id, o] : j["servers"].fields()) {
+        if (presetFor(id).id != id) continue;   // a server no longer offered
+        ServerSettings& e = s.of(id);
+        e.url = o["url"].str();
+        e.model = o["model"].str();
+        e.key = o["key"].str();
+    }
+    return s;
+}
+
+bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
+    const Preset& p = presetFor(s.server);
+    const ServerSettings e = s.get(p.id);
+    ServerConfig c;
+    c.id = p.id;
+    c.speaker = p.speaker;
+    c.protocol = p.protocol;
+    const std::string url = e.url.empty() ? p.base_url : e.url;
+    if (url.empty()) { why = "Enter the server's address in Settings."; return false; }
+    if (!parseUrl(url, c.url, why)) return false;
+    c.key = e.key;
+    if (p.needs_key && c.key.empty()) { why = std::string("Add your key for ") + p.label + " in Settings."; return false; }
+    c.model = e.model;
+    if (c.id == "anthropic") {
+        bool known = false;
+        for (const ClaudeModel& m : claudeModels())
+            if (c.model == m.id) { known = true; c.fallbacks = m.fallbacks; }
+        if (!known) c.model = kDefaultClaudeModel;   // Haiku: no fallbacks
+    }
+    if (c.model.empty()) { why = std::string("Enter the model's name for ") + p.label + " in Settings."; return false; }
+    out = c;
+    return true;
+}
+
+}  // namespace assistant

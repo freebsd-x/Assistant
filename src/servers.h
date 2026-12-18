@@ -1,0 +1,85 @@
+#pragma once
+// Which AI server the Assistant talks to: the choices offered, where each is,
+// and the person's settings for them (address, model, key), kept in
+// settings.json in the Assistant's folder. No desktop or network code here.
+
+#include "json.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace assistant {
+
+// How a server is spoken to.
+enum class Protocol {
+    Anthropic,   // Claude's Messages API: POST <base>/messages
+    OpenAi,      // the chat-completions API many servers share: POST <base>/chat/completions
+};
+
+struct Preset {
+    const char* id;
+    const char* label;        // in the Server list
+    const char* speaker;      // who answers, in the conversation ("Claude:")
+    Protocol    protocol;
+    const char* base_url;     // "" for one the person enters
+    bool        needs_key;
+    const char* key_hint;     // the key field's placeholder
+    const char* model_hint;   // the model field's placeholder (not Claude's: that's a list)
+};
+
+const std::vector<Preset>& presets();
+const Preset& presetFor(const std::string& id);   // the first (Claude) if unknown
+
+// Claude's models, cheapest first; Haiku is the default.
+struct ClaudeModel {
+    const char* id;
+    const char* label;
+    bool        fallbacks;   // server-side refusal fallbacks (Haiku has none)
+};
+const std::vector<ClaudeModel>& claudeModels();
+inline constexpr const char* kDefaultClaudeModel = "claude-haiku-5-5";
+
+// An address an AI server can be at. Plain http only for this computer or the
+// local network (a key shouldn't cross the internet in the clear); 443 or a port
+// of 1024 and up, as the desktop allows.
+struct Url {
+    bool        https = true;
+    std::string host;
+    uint16_t    port = 443;
+    std::string path;   // the base, no trailing '/': "/v1"
+};
+bool parseUrl(const std::string& text, Url& out, std::string& why);
+bool isLocalHost(const std::string& host);
+std::string urlText(const Url& u);   // back to "https://host[:port]/path"
+
+// The person's settings for one server.
+struct ServerSettings {
+    std::string url;     // as entered ("" for a preset: its own)
+    std::string model;
+    std::string key;
+};
+
+struct Settings {
+    std::string server = "anthropic";                       // a preset id
+    std::vector<std::pair<std::string, ServerSettings>> by_server;
+
+    ServerSettings& of(const std::string& id);
+    [[nodiscard]] ServerSettings get(const std::string& id) const;
+    Json toJson() const;
+    static Settings fromJson(const Json& j);
+};
+
+// Everything the conversation needs to talk to the chosen server, or why it can't.
+struct ServerConfig {
+    std::string id;
+    std::string speaker;
+    Protocol    protocol = Protocol::Anthropic;
+    Url         url;
+    std::string model;
+    std::string key;
+    bool        fallbacks = false;
+};
+bool resolve(const Settings& s, ServerConfig& out, std::string& why);
+
+}  // namespace assistant

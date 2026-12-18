@@ -1,0 +1,2 @@
+option('voice', type : 'feature', value : 'auto',
+  description : 'Voice input through whisper.cpp')
