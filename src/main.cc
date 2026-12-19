@@ -593,7 +593,7 @@ int main(int argc, char* argv[]) {
     deny_btn->setPadding(8.0f);
     auto ask_row = std::make_shared<FlexRow>();
     ask_row->setGap(8.0f);
-    ask_row->setPadding(12.0f);
+    ask_row->setPadding(0);   // 12.0f while shown: hidden, padding still takes room
     ask_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
     ask_row->setBackgroundColor(kPanel);
     ask_row->addChild(ask_label);
@@ -609,6 +609,7 @@ int main(int argc, char* argv[]) {
         const std::string question = "Let the Assistant " + what + "?";
         XApplication::post([ask_row, ask_label, question] {
             ask_label->setText(question);
+            ask_row->setPadding(12.0f);
             ask_row->setVisibility(true);
             XApplication::requestFrame();
         });
@@ -621,6 +622,7 @@ int main(int argc, char* argv[]) {
         }
         XApplication::post([ask_row] {
             ask_row->setVisibility(false);
+            ask_row->setPadding(0);
             XApplication::requestFrame();
         });
         return yes;
