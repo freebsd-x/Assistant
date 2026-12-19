@@ -6,6 +6,8 @@
 #include <shared/personal_data.h>
 
 #include <algorithm>
+#include <string_view>
+#include <map>
 #include <cstdlib>
 #include <thread>
 #include <cctype>
@@ -30,6 +32,15 @@ namespace {
 XBusClient* g_xbus = nullptr;   // set on the UI thread before any tool runs
 std::function<bool(const std::string&)> g_ask;   // set by the window
 std::function<bool()> g_stopped;                 // true: Stop was pressed
+
+// Settings' answers to what change_setting asked: its number → yes / no.
+struct SettingsAnswers {
+    std::mutex m;
+    std::condition_variable cv;
+    uint32_t next = 1;
+    std::map<uint32_t, bool> got;
+};
+SettingsAnswers g_answers;
 
 // Whether the person lets it go ahead with `what`.
 bool allowed(const std::string& what) { return g_ask && g_ask(what); }
@@ -478,20 +489,42 @@ ToolOutput toolChangeSetting(const Json& in) {
     }
     if (done(settingsNow())) return {"It's already so. " + said};
 
+    uint32_t number;
+    {
+        std::lock_guard l(g_answers.m);
+        number = g_answers.next++;
+    }
     ShellLaunchRequest req{};
     copyField(req.app_id_, sizeof(req.app_id_), "com.freebsdx.settings");
-    copyField(req.file_path_, sizeof(req.file_path_), "ask:" + ask);
+    copyField(req.file_path_, sizeof(req.file_path_), "ask:" + ask + ";reply=" + std::to_string(number));
     const std::vector<uint8_t> bytes(reinterpret_cast<const uint8_t*>(&req), reinterpret_cast<const uint8_t*>(&req) + sizeof(req));
     XApplication::post([bytes] {
         if (g_xbus) g_xbus->Call("com.freebsdx.Shell", static_cast<uint32_t>(ShellOpcode::LaunchWithFile), {bytes.data(), bytes.size()}, nullptr);
     });
-    // The person answers in Settings: wait for the change, a minute at most.
+    // The person answers in Settings, which says so (answerFromSettings); a
+    // minute at most. The change itself is what counts: an answer is only told.
     for (int i = 0; i < 120; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::optional<bool> answer;
+        {
+            std::unique_lock l(g_answers.m);
+            g_answers.cv.wait_for(l, std::chrono::milliseconds(500), [&] { return g_answers.got.contains(number); });
+            if (const auto it = g_answers.got.find(number); it != g_answers.got.end()) {
+                answer = it->second;
+                g_answers.got.erase(it);
+            }
+        }
         if (g_stopped && g_stopped()) return {"Stopped while Settings was asking; nothing changed from here."};
+        if (answer && !*answer) return {"The person said no in Settings, so nothing was changed. Don't try it another way."};
+        if (answer) {   // allowed: the change takes a moment
+            for (int j = 0; j < 20; ++j) {
+                if (done(settingsNow())) return {"Done. " + said};
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            return {"The person allowed it in Settings, but it didn't change (the hardware may have refused)."};
+        }
         if (done(settingsNow())) return {"Done. " + said};
     }
-    return {"Settings asked the person and it hasn't changed: they said no, or haven't answered yet. Don't ask again unless they want to."};
+    return {"Settings asked the person and they haven't answered. Don't ask again unless they want to."};
 }
 
 }  // namespace
@@ -530,5 +563,22 @@ std::string toolActivity(const std::string& name) {
 void setToolBus(XBusClient* xbus) { g_xbus = xbus; }
 void setAsk(std::function<bool(const std::string&)> ask) { g_ask = std::move(ask); }
 void setStopped(std::function<bool()> stopped) { g_stopped = std::move(stopped); }
+
+void answerFromSettings(const std::string& what) {
+    // "ask:answer=7:yes"
+    constexpr std::string_view kHead = "ask:answer=";
+    if (!what.starts_with(kHead)) return;
+    const auto colon = what.find(':', kHead.size());
+    if (colon == std::string::npos) return;
+    const std::string number = what.substr(kHead.size(), colon - kHead.size()), said = what.substr(colon + 1);
+    if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos ||
+        (said != "yes" && said != "no"))
+        return;
+    std::lock_guard l(g_answers.m);
+    const auto n = static_cast<uint32_t>(std::stoul(number));
+    if (n == 0 || n >= g_answers.next) return;     // not one asked
+    g_answers.got[n] = said == "yes";
+    g_answers.cv.notify_all();
+}
 
 }  // namespace assistant

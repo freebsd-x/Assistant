@@ -37,6 +37,10 @@ void setAsk(std::function<bool(const std::string& what)> ask);
 // Whether Stop was pressed: a tool that waits (for an answer in Settings) gives up.
 void setStopped(std::function<bool()> stopped);
 
+// Settings' answer to a change_setting question ("ask:answer=7:yes"), from the
+// app's open requests. Anything else is ignored.
+void answerFromSettings(const std::string& what);
+
 // Runs one tool; call it on a worker thread (it waits for the desktop's answer).
 ToolOutput runTool(const std::string& name, const Json& input);
 // "checking the weather", for the status line.
