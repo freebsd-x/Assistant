@@ -121,6 +121,7 @@ public:
     // Stops the answer being written. The words already shown stay in the
     // history, so "go on" carries on from them.
     void cancel() { cancelled_ = true; }
+    [[nodiscard]] bool cancelled() const { return cancelled_.load(); }
     void clear();
     // What the server is sent each turn (in the configured protocol's form), to
     // keep; and putting a kept one back. Not while an answer is coming.

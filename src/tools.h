@@ -1,7 +1,9 @@
 #pragma once
 // What the AI may do on this computer, through the desktop's services: check the
 // time and weather; search and add notes; read and add calendar events; open an
-// app; read and set the volume. What changes something is asked first (setAsk).
+// app; read and set the volume; read the settings, and ask Settings to change dark
+// mode, brightness, Bluetooth or Wi-Fi (Settings asks the person). What changes
+// something here is asked first (setAsk).
 
 #include "json.h"
 
@@ -31,6 +33,9 @@ void setToolBus(fbx::xkit::XBusClient* xbus);
 // Asked before a tool changes something ("set the volume to 30%"): true = go
 // ahead. Called on the worker thread, it waits for the person's answer. Unset: no.
 void setAsk(std::function<bool(const std::string& what)> ask);
+
+// Whether Stop was pressed: a tool that waits (for an answer in Settings) gives up.
+void setStopped(std::function<bool()> stopped);
 
 // Runs one tool; call it on a worker thread (it waits for the desktop's answer).
 ToolOutput runTool(const std::string& name, const Json& input);

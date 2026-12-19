@@ -2,7 +2,8 @@
 
 Ask an AI in plain words, typed or spoken, from the FreeBSD-X desktop. It can
 check the time and the weather, search and add notes, read and add calendar
-events, open an app ("open Files"), and read or change the volume. Super+H
+events, open an app ("open Files"), read or change the volume, and change
+dark mode, screen brightness, Bluetooth or Wi-Fi through Settings. Super+H
 opens it listening.
 
 ## It asks before it changes anything
@@ -12,6 +13,13 @@ what the AI wants to do, with **Allow** and **Don't Allow**; nothing happens
 until you choose. **Don't Allow**, **Stop** or Esc is a no, and the AI is told
 nothing was changed. Opening an app and reading (the time, weather, notes,
 calendar, volume) don't ask.
+
+Dark mode, brightness, Bluetooth and Wi-Fi only Settings may change, so the
+Assistant asks Settings, and Settings asks you in its own window ("Another app
+asks Settings to turn on dark mode."). Nothing changes until you press
+**Allow** there. The Assistant waits up to a minute to see the change, then
+says whether it happened; Stop ends the wait. Wi-Fi: disconnecting, or joining
+a network whose password is already saved.
 
 ## Choose the AI server
 

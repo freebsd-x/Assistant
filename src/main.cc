@@ -659,6 +659,7 @@ int main(int argc, char* argv[]) {
             });
             if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
             setToolBus(&xbus);
+            setStopped([] { return convo.cancelled(); });
             XApplication::setTitle("Assistant");
             // Esc stops an answer being written.
             XApplication::setOnShortcut([](const InputMessage& e) {

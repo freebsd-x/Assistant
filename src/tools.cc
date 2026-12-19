@@ -6,6 +6,8 @@
 #include <shared/personal_data.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <thread>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -27,6 +29,7 @@ namespace {
 
 XBusClient* g_xbus = nullptr;   // set on the UI thread before any tool runs
 std::function<bool(const std::string&)> g_ask;   // set by the window
+std::function<bool()> g_stopped;                 // true: Stop was pressed
 
 // Whether the person lets it go ahead with `what`.
 bool allowed(const std::string& what) { return g_ask && g_ask(what); }
@@ -143,6 +146,16 @@ const std::vector<ToolSpec>& toolSpecs() {
         Json mute = Json::object();
         mute.set("muted", prop("boolean", "true to mute the sound, false to unmute it."));
         t.push_back({"set_mute", "Mute or unmute the sound. The person is asked first.", strictObject(std::move(mute), {"muted"})});
+
+        t.push_back({"get_settings", "Dark mode, screen brightness, Bluetooth and Wi-Fi as they are now.",
+                     strictObject(Json::object(), {})});
+        Json change = Json::object();
+        change.set("setting", prop("string", "One of: dark_mode, brightness, bluetooth, wifi."));
+        change.set("value", prop("string", "dark_mode and bluetooth: \"on\" or \"off\". brightness: 0-100. "
+                                            "wifi: \"off\" to disconnect, or the name of a network whose password is saved."));
+        t.push_back({"change_setting", "Change a system setting. Settings asks the person (Allow / Don't Allow in its window) "
+                                       "and the answer says whether it changed.",
+                     strictObject(std::move(change), {"setting", "value"})});
         return t;
     }();
     return specs;
@@ -391,6 +404,96 @@ ToolOutput toolSetMute(const Json& in) {
     return setVolume(0xFF, mute ? 1u : 0u);
 }
 
+struct SettingsNow {
+    std::optional<bool> dark, bluetooth, connected;
+    std::optional<uint32_t> brightness;
+    std::string ssid;
+};
+
+SettingsNow settingsNow() {
+    SettingsNow n;
+    if (auto r = callService("com.freebsdx.Theme", static_cast<uint32_t>(ThemeOpcode::GetTheme), nullptr, 0))
+        n.dark = replyAs<ThemeState>(*r).dark_mode_ != 0;
+    if (auto r = callService("com.freebsdx.Backlight", static_cast<uint32_t>(BacklightOpcode::GetBrightness), nullptr, 0)) {
+        const auto b = replyAs<BacklightState>(*r);
+        if (!b.none_) n.brightness = b.level_;
+    }
+    if (auto r = callService("com.freebsdx.Bluetooth", static_cast<uint32_t>(BluetoothOpcode::GetState), nullptr, 0)) {
+        const auto b = replyAs<BluetoothState>(*r);
+        if (b.present_) n.bluetooth = b.enabled_ != 0;
+    }
+    if (auto r = callService("com.freebsdx.Network", static_cast<uint32_t>(NetworkOpcode::GetStatus), nullptr, 0)) {
+        const auto w = replyAs<NetworkStatus>(*r);
+        n.connected = w.is_connected_ != 0;
+        n.ssid = field(w.current_ssid_, sizeof(w.current_ssid_));
+    }
+    return n;
+}
+
+ToolOutput toolGetSettings() {
+    const auto n = settingsNow();
+    std::string out = "Dark mode: " + std::string(!n.dark ? "unknown" : *n.dark ? "on" : "off") + ". ";
+    out += "Screen brightness: " + (n.brightness ? std::to_string(*n.brightness) + "%" : std::string("can't be set here")) + ". ";
+    out += "Bluetooth: " + std::string(!n.bluetooth ? "no adapter" : *n.bluetooth ? "on" : "off") + ". ";
+    out += "Wi-Fi: " + (!n.connected ? std::string("unknown") : *n.connected ? "connected to " + n.ssid : std::string("not connected")) + ".";
+    return {out};
+}
+
+ToolOutput toolChangeSetting(const Json& in) {
+    const std::string& setting = in["setting"].str();
+    const std::string value = lower(in["value"].str());
+    std::string ask;                                   // what Settings is sent
+    std::function<bool(const SettingsNow&)> done;      // the change is there
+    std::string said;                                  // and how to say it
+    const bool on = value == "on" || value == "true" || value == "1";
+    const bool off = value == "off" || value == "false" || value == "0";
+    if (setting == "dark_mode" && (on || off)) {
+        ask = std::string("dark=") + (on ? "1" : "0");
+        done = [on](const SettingsNow& n) { return n.dark && *n.dark == on; };
+        said = on ? "Dark mode is on." : "Dark mode is off.";
+    } else if (setting == "brightness") {
+        char* end = nullptr;
+        const long level = std::strtol(value.c_str(), &end, 10);
+        if (value.empty() || (*end && *end != '%') || level < 0 || level > 100) return {"brightness must be 0-100.", true};
+        if (!settingsNow().brightness) return {"This computer's screen brightness can't be set from here."};
+        ask = "brightness=" + std::to_string(level);
+        done = [level](const SettingsNow& n) { return n.brightness && std::abs(static_cast<long>(*n.brightness) - level) <= 2; };
+        said = "The screen brightness is " + std::to_string(level) + "%.";
+    } else if (setting == "bluetooth" && (on || off)) {
+        if (!settingsNow().bluetooth) return {"This computer has no Bluetooth adapter."};
+        ask = std::string("bluetooth=") + (on ? "1" : "0");
+        done = [on](const SettingsNow& n) { return n.bluetooth && *n.bluetooth == on; };
+        said = on ? "Bluetooth is on." : "Bluetooth is off.";
+    } else if (setting == "wifi" && off) {
+        ask = "wifi=off";
+        done = [](const SettingsNow& n) { return n.connected && !*n.connected; };
+        said = "Wi-Fi is disconnected.";
+    } else if (setting == "wifi" && !in["value"].str().empty() && in["value"].str().size() < 32) {
+        const std::string ssid = in["value"].str();
+        ask = "wifi=" + ssid;
+        done = [ssid](const SettingsNow& n) { return n.connected && *n.connected && n.ssid == ssid; };
+        said = "Connected to " + ssid + ".";
+    } else {
+        return {"setting must be dark_mode, brightness, bluetooth or wifi, with a value that fits it.", true};
+    }
+    if (done(settingsNow())) return {"It's already so. " + said};
+
+    ShellLaunchRequest req{};
+    copyField(req.app_id_, sizeof(req.app_id_), "com.freebsdx.settings");
+    copyField(req.file_path_, sizeof(req.file_path_), "ask:" + ask);
+    const std::vector<uint8_t> bytes(reinterpret_cast<const uint8_t*>(&req), reinterpret_cast<const uint8_t*>(&req) + sizeof(req));
+    XApplication::post([bytes] {
+        if (g_xbus) g_xbus->Call("com.freebsdx.Shell", static_cast<uint32_t>(ShellOpcode::LaunchWithFile), {bytes.data(), bytes.size()}, nullptr);
+    });
+    // The person answers in Settings: wait for the change, a minute at most.
+    for (int i = 0; i < 120; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (g_stopped && g_stopped()) return {"Stopped while Settings was asking; nothing changed from here."};
+        if (done(settingsNow())) return {"Done. " + said};
+    }
+    return {"Settings asked the person and it hasn't changed: they said no, or haven't answered yet. Don't ask again unless they want to."};
+}
+
 }  // namespace
 
 ToolOutput runTool(const std::string& name, const Json& input) {
@@ -404,6 +507,8 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "get_volume") return toolGetVolume();
     if (name == "set_volume") return toolSetVolume(input);
     if (name == "set_mute") return toolSetMute(input);
+    if (name == "get_settings") return toolGetSettings();
+    if (name == "change_setting") return toolChangeSetting(input);
     return {"No such tool: " + name, true};
 }
 
@@ -417,10 +522,13 @@ std::string toolActivity(const std::string& name) {
     if (name == "open_app") return "opening an app";
     if (name == "get_volume") return "checking the volume";
     if (name == "set_volume" || name == "set_mute") return "changing the volume";
+    if (name == "get_settings") return "checking the settings";
+    if (name == "change_setting") return "asking in Settings";
     return name;
 }
 
 void setToolBus(XBusClient* xbus) { g_xbus = xbus; }
 void setAsk(std::function<bool(const std::string&)> ask) { g_ask = std::move(ask); }
+void setStopped(std::function<bool()> stopped) { g_stopped = std::move(stopped); }
 
 }  // namespace assistant
