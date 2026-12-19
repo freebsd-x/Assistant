@@ -95,6 +95,14 @@ std::string shortModel(const ServerConfig& c) {
 // desktop asking the open Assistant).
 static std::function<void()> g_listen;
 
+// The header's title: the name the person gave it, else "Assistant" (and the window's).
+static std::shared_ptr<TextWidget> g_title;
+static void showName(const std::string& chosen) {
+    const std::string name = chosen.empty() ? "Assistant" : chosen;
+    if (g_title) g_title->setText(name);
+    XApplication::setTitle(name);
+}
+
 // A change the AI wants to make, waiting for Allow or Don't Allow (tools.h's setAsk).
 // Stop and Esc are a no.
 struct Asking {
@@ -215,6 +223,7 @@ int main(int argc, char* argv[]) {
             (void)storeRemove("local-warmup.json");
         }
         server_lbl->setText(std::string(presetFor(c.id).label) + " · " + shortModel(c));
+        showName(settings.name);
         if (restarted) clear_transcript();
         if (announce)
             status->setText(restarted ? "Switched to " + std::string(presetFor(c.id).label) + ": a new chat begins."
@@ -336,6 +345,9 @@ int main(int argc, char* argv[]) {
     auto key_input = std::make_shared<TextInputWidget>("");
     key_input->setPasswordMode(true);
     key_input->setFlexGrow(1.0f);
+    auto name_input = std::make_shared<TextInputWidget>("");   // what you call it (for every server)
+    name_input->setPlaceholder("Assistant (or the server's own name)");
+    name_input->setFlexGrow(1.0f);
     std::vector<std::string> claude_labels;
     for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(m.label);
     auto claude_pick = std::make_shared<DropdownWidget>(std::move(claude_labels), 0);
@@ -372,8 +384,8 @@ int main(int argc, char* argv[]) {
         });
     server_pick->setFlexGrow(1.0f);
 
-    auto save_settings = [editing, url_input, model_input, key_input, claude_pick, status, settings_shown, rebuild,
-                          apply_settings] {
+    auto save_settings = [editing, url_input, model_input, key_input, name_input, claude_pick, status, settings_shown,
+                          rebuild, apply_settings] {
         if (convo.busy()) { status->setText("Wait for the answer (or press Stop) before changing the server."); return; }
         const Preset& p = presetFor(*editing);
         ServerSettings e;
@@ -393,6 +405,7 @@ int main(int argc, char* argv[]) {
         }
         settings.server = p.id;
         settings.of(p.id) = e;
+        settings.name = cleanName(name_input->text());
         const bool saved = saveSettings(settings);
         if (apply_settings(true)) {
             *settings_shown = false;
@@ -439,9 +452,10 @@ int main(int argc, char* argv[]) {
     buttons->addChild(cancel_btn);
     buttons->addChild(save_btn);
 
-    auto build_panel = [settings_panel, editing, server_pick, url_input, model_input, key_input, claude_pick,
+    auto build_panel = [settings_panel, editing, server_pick, url_input, model_input, key_input, name_input, claude_pick,
                         buttons, label, row] {
         settings_panel->clearChildren();
+        settings_panel->addChild(row(label("Name"), name_input));
         settings_panel->addChild(row(label("Server"), server_pick));
         settings_panel->addChild(row(label("Address"), url_input));
         settings_panel->addChild(row(label("Model"), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
@@ -451,7 +465,8 @@ int main(int argc, char* argv[]) {
     };
 
     // ── Header ────────────────────────────────────────────────────────────────
-    auto title = std::make_shared<TextWidget>("Assistant", 16.0f);
+    auto title = std::make_shared<TextWidget>(settings.name.empty() ? "Assistant" : settings.name, 16.0f);
+    g_title = title;
     title->setFontWeight(600);
     title->setColor(kWhite);
     auto spacer = std::make_shared<Spacer>(1, 1);
@@ -551,7 +566,7 @@ int main(int argc, char* argv[]) {
     });
     chats_btn->setPadding(6.0f);
     auto settings_btn = std::make_shared<ButtonWidget>("Settings", [settings_shown, chats_shown, rebuild, editing, server_pick,
-                                                                    load_fields] {
+                                                                    load_fields, name_input] {
         *settings_shown = !*settings_shown;
         if (*settings_shown) *chats_shown = false;
         if (*settings_shown) {   // start from what's in use
@@ -559,6 +574,7 @@ int main(int argc, char* argv[]) {
             for (size_t i = 0; i < presets().size(); ++i)
                 if (settings.server == presets()[i].id) server_pick->setSelected(static_cast<int>(i));
             load_fields(*editing);
+            name_input->setText(settings.name);
         }
         (*rebuild)();
     });
@@ -666,7 +682,7 @@ int main(int argc, char* argv[]) {
             if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
             setToolBus(&xbus);
             setStopped([] { return convo.cancelled(); });
-            XApplication::setTitle("Assistant");
+            showName(settings.name);
             // Esc stops an answer being written.
             XApplication::setOnShortcut([](const InputMessage& e) {
                 if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1 || !convo.busy()) return false;

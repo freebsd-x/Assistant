@@ -62,6 +62,7 @@ struct ServerSettings {
 
 struct Settings {
     std::string server = "anthropic";                       // a preset id
+    std::string name;                                       // what the person calls it ("" : the server's own)
     std::vector<std::pair<std::string, ServerSettings>> by_server;
 
     ServerSettings& of(const std::string& id);
@@ -73,7 +74,8 @@ struct Settings {
 // Everything the conversation needs to talk to the chosen server, or why it can't.
 struct ServerConfig {
     std::string id;
-    std::string speaker;
+    std::string speaker;      // its name in the conversation: the person's choice, else the server's
+    std::string name;         // the person's choice, or ""
     Protocol    protocol = Protocol::Anthropic;
     Url         url;
     std::string model;
@@ -81,5 +83,9 @@ struct ServerConfig {
     bool        fallbacks = false;
 };
 bool resolve(const Settings& s, ServerConfig& out, std::string& why);
+
+// A name as the person typed it, made fit to keep: trimmed, one line, at most
+// 24 characters (whole ones). "" if nothing's left.
+std::string cleanName(const std::string& typed);
 
 }  // namespace assistant

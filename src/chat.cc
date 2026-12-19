@@ -28,6 +28,15 @@ constexpr const char* kSystemPrompt =
     "tool changes something, say in one line what was done. If no tool can do what was "
     "asked, say so instead of guessing.";
 
+// The instructions for `c`: with the name the person gave it, if they did.
+std::string systemPrompt(const ServerConfig& c) {
+    std::string s = kSystemPrompt;
+    if (!c.name.empty())
+        s += " The person named you \u201c" + c.name + "\u201d: that's your name here, so answer to it and use it "
+             "if they ask who you are.";
+    return s;
+}
+
 Json obj(std::initializer_list<std::pair<const char*, Json>> fields) {
     Json o = Json::object();
     for (const auto& [k, v] : fields) o.set(k, v);
@@ -187,7 +196,8 @@ std::string localWarmup(const ServerConfig& c) {
     // reused; the one-word question and one-word answer are thrown away.
     Json msgs = Json::array();
     msgs.push(obj({{"role", "user"}, {"content", "Hi"}}));
-    Json body = openAiRequest(c, kSystemPrompt, msgs, true);
+    const std::string system = systemPrompt(c);
+    Json body = openAiRequest(c, system.c_str(), msgs, true);
     body.set("max_tokens", 1);
     return body.dump() + "\n";
 }
@@ -443,8 +453,9 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
     for (int round = 0; round < kMaxToolRounds; ++round) {
         if (cancelled_) { stopped(); return; }
         partial.clear();
-        Json body = c.protocol == Protocol::Anthropic ? anthropicRequest(c, kSystemPrompt, messages)
-                                                      : openAiRequest(c, kSystemPrompt, messages, with_tools);
+        const std::string system = systemPrompt(c);
+        Json body = c.protocol == Protocol::Anthropic ? anthropicRequest(c, system.c_str(), messages)
+                                                      : openAiRequest(c, system.c_str(), messages, with_tools);
         body.set("stream", true);   // the words show as they're written
         bool shown = false;         // this answer's first words are on screen
         StreamReader stream(c.protocol, [&](const std::string& words) {

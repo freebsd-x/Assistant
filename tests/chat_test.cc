@@ -77,6 +77,36 @@ static void settings() {
     CHECK(Settings::fromJson(parsed(R"({"servers":{"gone":{"key":"k"}}})")).get("gone").key.empty());
 }
 
+static void names() {
+    // What the person calls it: tidied to one short line.
+    CHECK(cleanName("  Jarvis  ") == "Jarvis");
+    CHECK(cleanName("Ja\nrvis") == "Ja rvis");
+    CHECK(cleanName("   \t ").empty());
+    CHECK(cleanName("abcdefghijklmnopqrstuvwxyz0123") == "abcdefghijklmnopqrstuvwx");   // 24
+    CHECK(cleanName("\xEB\xB9\x84\xEC\x84\x9C") == "\xEB\xB9\x84\xEC\x84\x9C");       // 비서: whole characters
+    // In the conversation, the chosen name; without one, the server's.
+    Settings s;
+    s.of("anthropic").key = "sk-ant-x";
+    ServerConfig c;
+    std::string why;
+    CHECK(resolve(s, c, why) && c.speaker == "Claude" && c.name.empty());
+    s.name = "Jarvis";
+    CHECK(resolve(s, c, why) && c.speaker == "Jarvis" && c.name == "Jarvis");
+    // Kept with the settings (and tidied when read back).
+    Settings back = Settings::fromJson(parsed(R"({"server":"anthropic","name":"  Friday \n"})"));
+    CHECK(back.name == "Friday");
+    Json saved;
+    CHECK(Json::parse(s.toJson().dump(), saved) && Settings::fromJson(saved).name == "Jarvis");
+    CHECK(!Settings{}.toJson().has("name"));
+    // The AI is told it, and the warm-up starts the same way as a question.
+    c.id = "llamacpp";
+    c.protocol = Protocol::OpenAi;
+    c.model = "m";
+    CHECK(parseUrl("http://localhost:8080/v1", c.url, why));
+    Json w;
+    CHECK(Json::parse(localWarmup(c), w) && w["messages"][0]["content"].str().find("\u201cJarvis\u201d") != std::string::npos);
+}
+
 static void anthropic() {
     ServerConfig c;
     c.id = "anthropic";
@@ -342,6 +372,7 @@ static void kept() {
 int main() {
     addresses();
     settings();
+    names();
     anthropic();
     openai();
     streams();

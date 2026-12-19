@@ -135,6 +135,7 @@ ServerSettings Settings::get(const std::string& id) const {
 Json Settings::toJson() const {
     Json j = Json::object();
     j.set("server", server);
+    if (!name.empty()) j.set("name", name);
     Json all = Json::object();
     for (const auto& [id, s] : by_server) {
         Json o = Json::object();
@@ -150,6 +151,7 @@ Json Settings::toJson() const {
 Settings Settings::fromJson(const Json& j) {
     Settings s;
     if (!j["server"].str().empty()) s.server = presetFor(j["server"].str()).id;
+    s.name = cleanName(j["name"].str());
     for (const auto& [id, o] : j["servers"].fields()) {
         if (presetFor(id).id != id) continue;   // a server no longer offered
         ServerSettings& e = s.of(id);
@@ -160,12 +162,31 @@ Settings Settings::fromJson(const Json& j) {
     return s;
 }
 
+std::string cleanName(const std::string& typed) {
+    std::string out;
+    size_t chars = 0;
+    for (size_t i = 0; i < typed.size();) {
+        const auto c = static_cast<unsigned char>(typed[i]);
+        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+        if (i + len > typed.size()) break;
+        if (c < 0x20 || c == 0x7f) { out += ' '; ++i; continue; }   // one line
+        if (chars == 24) break;
+        out.append(typed, i, len);
+        ++chars;
+        i += len;
+    }
+    const auto first = out.find_first_not_of(' ');
+    if (first == std::string::npos) return "";
+    return out.substr(first, out.find_last_not_of(' ') - first + 1);
+}
+
 bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
     const Preset& p = presetFor(s.server);
     const ServerSettings e = s.get(p.id);
     ServerConfig c;
     c.id = p.id;
-    c.speaker = p.speaker;
+    c.speaker = s.name.empty() ? std::string(p.speaker) : s.name;
+    c.name = s.name;
     c.protocol = p.protocol;
     const std::string url = e.url.empty() ? p.base_url : e.url;
     if (url.empty()) { why = "Enter the server's address in Settings."; return false; }

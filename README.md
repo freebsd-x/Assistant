@@ -27,6 +27,14 @@ Allow and Don't Allow. "What alarms do I have?" is answered by Clock without
 asking: the alarms that are on and the timers running, told to the Assistant
 only. Stopping or snoozing what rings stays yours, in Clock.
 
+## Give it a name
+
+In **Settings**, **Name** is what you call it: "Jarvis", "비서", anything up to
+24 characters. It's the window's title, its name in the conversation
+("Jarvis: …") and what the AI is told it's called, whichever server answers.
+Left empty, it's "Assistant" in the title and the server's own name in the
+conversation ("Claude:", "ChatGPT:"). Changing it keeps the chat going.
+
 ## Choose the AI server
 
 Press **Settings** and pick a server:
