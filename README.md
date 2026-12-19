@@ -2,9 +2,9 @@
 
 Ask an AI in plain words, typed or spoken, from the FreeBSD-X desktop. It can
 check the time and the weather, search and add notes, read and add calendar
-events, open an app ("open Files"), read or change the volume, and change
-dark mode, screen brightness, Bluetooth or Wi-Fi through Settings. Super+H
-opens it listening.
+events, open an app ("open Files"), read or change the volume, change dark
+mode, screen brightness, Bluetooth or Wi-Fi through Settings, and start timers
+and set alarms through Clock. Super+H opens it listening.
 
 ## It asks before it changes anything
 
@@ -17,9 +17,15 @@ calendar, volume) don't ask.
 Dark mode, brightness, Bluetooth and Wi-Fi only Settings may change, so the
 Assistant asks Settings, and Settings asks you in its own window ("Another app
 asks Settings to turn on dark mode."). Nothing changes until you press
-**Allow** there. The Assistant waits up to a minute to see the change, then
-says whether it happened; Stop ends the wait. Wi-Fi: disconnecting, or joining
-a network whose password is already saved.
+**Allow** there, and Settings tells the Assistant your answer at once (on
+Allow it also checks the change is really there); Stop ends the wait. Wi-Fi:
+disconnecting, or joining a network whose password is already saved.
+
+Timers and alarms work the same way through Clock: "a 10-minute tea timer",
+"wake me at 7:30 on weekdays" show what would be set in Clock's window, with
+Allow and Don't Allow. "What alarms do I have?" is answered by Clock without
+asking: the alarms that are on and the timers running, told to the Assistant
+only. Stopping or snoozing what rings stays yours, in Clock.
 
 ## Choose the AI server
 

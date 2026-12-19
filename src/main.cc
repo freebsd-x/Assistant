@@ -659,7 +659,7 @@ int main(int argc, char* argv[]) {
             // Super+H: listening at once (or, already listening, done talking).
             XApplication::setOnOpen([](const std::string& what) {
                 if (what == "listen" && g_listen) g_listen();
-                else if (what.starts_with("ask:answer=")) answerFromSettings(what);   // (Settings' Allow / Don't Allow)
+                else if (what.starts_with("ask:")) answerFromApp(what);   // (Settings' and Clock's answers)
             });
             if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
             setToolBus(&xbus);

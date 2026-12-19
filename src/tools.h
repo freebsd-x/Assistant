@@ -2,8 +2,9 @@
 // What the AI may do on this computer, through the desktop's services: check the
 // time and weather; search and add notes; read and add calendar events; open an
 // app; read and set the volume; read the settings, and ask Settings to change dark
-// mode, brightness, Bluetooth or Wi-Fi (Settings asks the person). What changes
-// something here is asked first (setAsk).
+// mode, brightness, Bluetooth or Wi-Fi (Settings asks the person); start a timer
+// or set an alarm, and list them (Clock asks). What changes something here is
+// asked first (setAsk).
 
 #include "json.h"
 
@@ -37,9 +38,9 @@ void setAsk(std::function<bool(const std::string& what)> ask);
 // Whether Stop was pressed: a tool that waits (for an answer in Settings) gives up.
 void setStopped(std::function<bool()> stopped);
 
-// Settings' answer to a change_setting question ("ask:answer=7:yes"), from the
-// app's open requests. Anything else is ignored.
-void answerFromSettings(const std::string& what);
+// An answer from Settings or Clock to what was asked of them ("ask:answer=7:yes",
+// "ask:list=9:…"), from the app's open requests. Anything else is ignored.
+void answerFromApp(const std::string& what);
 
 // Runs one tool; call it on a worker thread (it waits for the desktop's answer).
 ToolOutput runTool(const std::string& name, const Json& input);
