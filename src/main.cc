@@ -87,7 +87,16 @@ std::string shortModel(const ServerConfig& c) {
 
 }  // namespace
 
-int main(int /*argc*/, char* /*argv*/[]) {
+// Listening, as the Speak button does; while it listens, done talking. Set when
+// the window is built; Super+H reaches it as "listen" (--open listen, or the
+// desktop asking the open Assistant).
+static std::function<void()> g_listen;
+
+int main(int argc, char* argv[]) {
+    bool listen_at_start = false;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string(argv[i]) == "--open" && std::string(argv[i + 1]) == "listen") listen_at_start = true;
+
     // Everything that needs the filesystem, a device or TLS set-up happens
     // before the sandbox starts in XApplication::Run.
     prepareHttp();
@@ -253,7 +262,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
             });
         });
     };
-    speak_btn->setOnPressed([status, speak_label, finish_ptr] {
+    g_listen = [status, speak_label, finish_ptr] {
         if (voice.recording()) { (*finish_ptr)(); return; }
         if (convo.busy()) return;
         if (!voice.available()) { status->setText(voice.unavailableReason()); return; }
@@ -278,7 +287,8 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     status->setText("Listening… it stops when you pause (or press Done).");
                 });
             });
-    });
+    };
+    speak_btn->setOnPressed([] { g_listen(); });
 #endif
 
     auto input_row = std::make_shared<FlexRow>();
@@ -576,8 +586,13 @@ int main(int /*argc*/, char* /*argv*/[]) {
     const char* sock = std::getenv("XBUS_SOCKET");
     return XApplication::Run(root, sock && *sock ? sock : "/tmp/freebsdx.sock", /*sandboxed=*/false,
                              /*is_shell=*/false,
-        [](XBusClient& xbus) {
+        [listen_at_start](XBusClient& xbus) {
             g_xbus = &xbus;
+            // Super+H: listening at once (or, already listening, done talking).
+            XApplication::setOnOpen([](const std::string& what) {
+                if (what == "listen" && g_listen) g_listen();
+            });
+            if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
             setToolBus(&xbus);
             XApplication::setTitle("Assistant");
             // Esc stops an answer being written.
