@@ -16,6 +16,7 @@
 #endif
 
 #include <xkit/application.h>
+#include <xkit/translator.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
 #include <shared/protocol.h>
@@ -310,6 +311,7 @@ int main(int argc, char* argv[]) {
                             if (speak_label->text() == "Done") (*finish_ptr)();
                         });
                     };
+                    voice.setLanguage(Translator::global().language());   // the desktop's: quicker than guessing
                     if (!voice.start(stopped)) { status->setText("Couldn't start listening."); return; }
                     speak_label->setText("Done");
                     status->setText("Listening… it stops when you pause (or press Done).");

@@ -77,7 +77,12 @@ seconds, and stops at 30 seconds. It goes by how much louder than the room your
 voice is, so a fan or a hum doesn't keep it listening. What you said is turned
 into text on this computer with whisper.cpp, put in the box and sent. Your
 voice never leaves the machine; only the text goes to the AI server. Korean and
-English both work with the multilingual models.
+English both work with the multilingual models; it listens for the desktop's
+language (Settings, Language), which is quicker than working it out.
+
+When a model is installed the Assistant loads it as it starts (about half a
+second, and the model's size in memory while it's open), on the graphics chip:
+a short sentence takes a few seconds there, ten times as long on the processor.
 
 It needs whisper.cpp and a speech model, once:
 

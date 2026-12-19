@@ -5,13 +5,16 @@
 #include "../src/voice.h"
 
 #include <fcntl.h>
+#include <sys/capsicum.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -55,6 +58,10 @@ int main(int argc, char** argv) {
 
     std::ifstream f(argv[2], std::ios::binary);
     std::string wav((std::istreambuf_iterator<char>(f)), {});
+    // As in the app: the model loaded (on the GPU if there is one), then the sandbox.
+    if (!v.preload()) { std::fprintf(stderr, "FAIL: the model couldn't be loaded\n"); return 1; }
+    if (const char* lang = std::getenv("VOICE_LANGUAGE")) v.setLanguage(lang);
+    if (cap_enter() != 0 && errno != ENOSYS) { std::fprintf(stderr, "FAIL: cap_enter\n"); return 1; }
     const size_t data = wav.find("data");
     if (wav.size() < 44 || data == std::string::npos) { std::fprintf(stderr, "FAIL: not a WAV\n"); return 1; }
     std::vector<float> pcm;

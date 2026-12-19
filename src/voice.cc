@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -45,7 +46,8 @@ struct State {
     std::thread recorder;
     std::vector<int16_t> heard;   // at `rate`, guarded by m
 
-    whisper_context* ctx = nullptr;   // loaded on first use, then kept
+    whisper_context* ctx = nullptr;   // loaded before the sandbox (preload), then kept
+    std::string language = "auto";    // guarded by m
     std::mutex whisper_m;             // one transcription at a time
 };
 
@@ -74,7 +76,8 @@ bool readAll(int fd, std::vector<uint8_t>& out) {
     return true;
 }
 
-whisper_context* loadModel(std::string& error) {
+// `gpu`: only before the sandbox (the GPU's device can't be opened in it).
+whisper_context* loadModel(std::string& error, bool gpu) {
     State& s = state();
     if (s.ctx) return s.ctx;
     const int fd = ::openat(s.model_dir, s.model_file.c_str(), O_RDONLY | O_CLOEXEC);
@@ -84,7 +87,7 @@ whisper_context* loadModel(std::string& error) {
     ::close(fd);
     if (!ok) { error = "couldn't read the speech model"; return nullptr; }
     whisper_context_params cp = whisper_context_default_params();
-    cp.use_gpu = false;   // the sandbox can't open the GPU from here
+    cp.use_gpu = gpu;
     s.ctx = whisper_init_from_buffer_with_params(bytes.data(), bytes.size(), cp);
     if (!s.ctx) error = "the speech model couldn't be loaded";
     return s.ctx;
@@ -195,6 +198,30 @@ void Voice::prepare(int model_dir) {
     (void)cap_rights_limit(s.mic, &rights);
     available_ = true;
     reason_.clear();
+    (void)preload();
+}
+
+bool Voice::preload() {
+    State& s = state();
+    if (s.model_file.empty()) return false;
+    std::lock_guard l(s.whisper_m);
+    if (s.ctx) return true;
+    std::string error;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!loadModel(error, /*gpu=*/true)) {
+        std::cerr << "[Assistant] voice: " << error << "\n";
+        return false;
+    }
+    std::cerr << "[Assistant] voice: " << s.model_file << " loaded in "
+              << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()
+              << " ms\n";
+    return true;
+}
+
+void Voice::setLanguage(const std::string& code) {
+    State& s = state();
+    std::lock_guard l(s.m);
+    s.language = !code.empty() && whisper_lang_id(code.c_str()) >= 0 ? code : "auto";
 }
 
 bool Voice::recording() const { return state().recording.load(); }
@@ -235,7 +262,12 @@ void Voice::stopAndTranscribe(std::function<void(std::string, std::string)> done
 
 void Voice::transcribe(std::vector<float> pcm, std::function<void(std::string, std::string)> done) {
     if (state().model_file.empty()) { done({}, reason_); return; }
-    std::thread([pcm = std::move(pcm), done = std::move(done)] {
+    std::string language;
+    {
+        std::lock_guard l(state().m);
+        language = state().language;
+    }
+    std::thread([pcm = std::move(pcm), done = std::move(done), language = std::move(language)] {
         if (pcm.size() < Voice::kSampleRate / 2) { done({}, "That was too short to hear."); return; }
         double sum = 0;
         for (float v : pcm) sum += static_cast<double>(v) * v;
@@ -248,11 +280,11 @@ void Voice::transcribe(std::vector<float> pcm, std::function<void(std::string, s
         State& st = state();
         std::lock_guard l(st.whisper_m);
         std::string error;
-        whisper_context* ctx = loadModel(error);
+        whisper_context* ctx = loadModel(error, /*gpu=*/false);   // (if preload couldn't)
         if (!ctx) { done({}, "Voice: " + error + "."); return; }
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         p.n_threads = st.threads;
-        p.language = "auto";
+        p.language = language.c_str();
         p.translate = false;
         p.no_timestamps = true;
         p.print_progress = false;

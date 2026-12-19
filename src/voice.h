@@ -4,8 +4,9 @@
 //
 // The app is sandboxed, so everything that touches the filesystem or a device
 // happens in prepare(), before the sandbox starts: the microphone is opened
-// (and limited to reading), and the folder the speech model is in is kept open.
-// The model itself is read only when voice is first used.
+// (and limited to reading), and the speech model is loaded, on the graphics
+// chip when there is one: the sandbox can't open it later, and on the processor
+// a sentence takes ten times as long.
 
 #include <cstdint>
 #include <functional>
@@ -19,6 +20,12 @@ public:
     // Before the sandbox. `model_dir` is an open directory descriptor holding a
     // ggml-*.bin whisper model (see modelNames()). Safe to call once.
     void prepare(int model_dir);
+    // Before the sandbox: loads the model now, on the GPU if there is one (prepare
+    // does, once the microphone is ready). True if it's loaded.
+    bool preload();
+    // The language spoken, as a two-letter code ("ko", "en"): the desktop's.
+    // Unknown to whisper or empty: it works it out from the speech (slower).
+    void setLanguage(const std::string& code);
 
     // Ready to record? If not, why not (for the person to read).
     [[nodiscard]] bool available() const { return available_; }
