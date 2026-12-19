@@ -308,6 +308,9 @@ int main(int argc, char* argv[]) {
             });
     };
     speak_btn->setOnPressed([] { g_listen(); });
+#else
+    // Built without voice: Super+H still opens it, and it says why it can't listen.
+    g_listen = [status] { status->setText("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README)."); };
 #endif
 
     auto input_row = std::make_shared<FlexRow>();
