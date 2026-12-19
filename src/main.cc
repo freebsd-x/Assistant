@@ -21,6 +21,9 @@
 #include <shared/protocol.h>
 
 #include <algorithm>
+#include <optional>
+#include <mutex>
+#include <condition_variable>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -91,6 +94,22 @@ std::string shortModel(const ServerConfig& c) {
 // the window is built; Super+H reaches it as "listen" (--open listen, or the
 // desktop asking the open Assistant).
 static std::function<void()> g_listen;
+
+// A change the AI wants to make, waiting for Allow or Don't Allow (tools.h's setAsk).
+// Stop and Esc are a no.
+struct Asking {
+    std::mutex m;
+    std::condition_variable cv;
+    bool waiting = false;
+    std::optional<bool> answer;
+};
+static Asking g_asking;
+static void answerAsk(bool yes) {
+    std::lock_guard l(g_asking.m);
+    if (!g_asking.waiting || g_asking.answer) return;
+    g_asking.answer = yes;
+    g_asking.cv.notify_all();
+}
 
 int main(int argc, char* argv[]) {
     bool listen_at_start = false;
@@ -215,7 +234,7 @@ int main(int argc, char* argv[]) {
     send_btn->setColor(kWhite);
 
     // While an answer is being written, Stop is where Send was (and Esc does it too).
-    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { convo.cancel(); });
+    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { answerAsk(false); convo.cancel(); });
     stop_btn->setPadding(8.0f);
     stop_btn->setVisibility(false);
     stop_btn->setAccessibilityLabel("Stop the answer");
@@ -559,10 +578,55 @@ int main(int argc, char* argv[]) {
     status_row->setPadding(12.0f);
     status_row->addChild(status);
 
+    // ── Asking first: what the AI would change, and Allow / Don't Allow ───────
+    auto ask_label = std::make_shared<TextWidget>("", 14.0f);
+    ask_label->setColor(kWhite);
+    ask_label->setFlexGrow(1.0f);
+    auto allow_btn = std::make_shared<ButtonWidget>("Allow", [] { answerAsk(true); });
+    allow_btn->setPadding(8.0f);
+    allow_btn->setBackgroundColor(kAccent);
+    allow_btn->setColor(kWhite);
+    auto deny_btn = std::make_shared<ButtonWidget>("Don't Allow", [] { answerAsk(false); });
+    deny_btn->setPadding(8.0f);
+    auto ask_row = std::make_shared<FlexRow>();
+    ask_row->setGap(8.0f);
+    ask_row->setPadding(12.0f);
+    ask_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
+    ask_row->setBackgroundColor(kPanel);
+    ask_row->addChild(ask_label);
+    ask_row->addChild(allow_btn);
+    ask_row->addChild(deny_btn);
+    ask_row->setVisibility(false);
+    setAsk([ask_row, ask_label](const std::string& what) {
+        {
+            std::lock_guard l(g_asking.m);
+            g_asking.waiting = true;
+            g_asking.answer.reset();
+        }
+        const std::string question = "Let the Assistant " + what + "?";
+        XApplication::post([ask_row, ask_label, question] {
+            ask_label->setText(question);
+            ask_row->setVisibility(true);
+            XApplication::requestFrame();
+        });
+        bool yes;
+        {
+            std::unique_lock l(g_asking.m);
+            g_asking.cv.wait(l, [] { return g_asking.answer.has_value(); });
+            yes = *g_asking.answer;
+            g_asking.waiting = false;
+        }
+        XApplication::post([ask_row] {
+            ask_row->setVisibility(false);
+            XApplication::requestFrame();
+        });
+        return yes;
+    });
+
     auto root_col = std::make_shared<FlexColumn>();
     root_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // the header's band spans the window
-    *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, input_row,
-                chats_shown, chats_scroll] {
+    *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, ask_row,
+                input_row, chats_shown, chats_scroll] {
         root_col->clearChildren();
         root_col->addChild(header);
         if (*settings_shown) {
@@ -572,6 +636,7 @@ int main(int argc, char* argv[]) {
         root_col->addChild(*chats_shown ? std::static_pointer_cast<Widget>(chats_scroll)
                                         : std::static_pointer_cast<Widget>(transcript_scroll));
         root_col->addChild(status_row);
+        root_col->addChild(ask_row);
         root_col->addChild(input_row);
     };
     if (!apply_settings(false)) {   // nothing usable yet: open Settings
@@ -598,6 +663,7 @@ int main(int argc, char* argv[]) {
             // Esc stops an answer being written.
             XApplication::setOnShortcut([](const InputMessage& e) {
                 if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1 || !convo.busy()) return false;
+                answerAsk(false);
                 convo.cancel();
                 return true;
             });

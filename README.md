@@ -1,7 +1,17 @@
 # Assistant
 
 Ask an AI in plain words, typed or spoken, from the FreeBSD-X desktop. It can
-check the time and the weather, search and add notes, and add calendar events.
+check the time and the weather, search and add notes, read and add calendar
+events, open an app ("open Files"), and read or change the volume. Super+H
+opens it listening.
+
+## It asks before it changes anything
+
+Saving a note, adding an event, and setting or muting the volume each show
+what the AI wants to do, with **Allow** and **Don't Allow**; nothing happens
+until you choose. **Don't Allow**, **Stop** or Esc is a no, and the AI is told
+nothing was changed. Opening an app and reading (the time, weather, notes,
+calendar, volume) don't ask.
 
 ## Choose the AI server
 
@@ -89,7 +99,7 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 | `src/servers.cc` | the servers offered, addresses, saved settings |
 | `src/chat.cc` | the conversation, and the two ways of speaking to servers: Claude's Messages API and the chat-completions API |
 | `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
-| `src/tools.cc` | what the AI may do here: time, weather, notes, calendar |
+| `src/tools.cc` | what the AI may do here: time, weather, notes, calendar, apps, volume |
 | `src/voice.cc` | microphone and whisper.cpp |
 | `src/endpoint.h` | when listening stops by itself: speech, then a pause |
 | `src/store.cc` | the private folder |
@@ -97,6 +107,8 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 One question runs on a worker thread: when the AI asks for a tool, the app
 calls the desktop service on the UI thread, sends the result back, and repeats
 until it answers (at most 12 rounds). With Claude it uses medium effort and,
-except for Haiku, refusal fallbacks. Stop cancels the request in flight.
+except for Haiku, refusal fallbacks. Stop cancels the request in flight. A tool
+that changes something first asks through `setAsk` (the window's Allow row) and
+waits on the worker thread for the answer.
 
 Part of **FreeBSD-X**. Released under the MIT License — see [LICENSE](LICENSE).

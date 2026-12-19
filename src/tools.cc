@@ -3,8 +3,10 @@
 #include <xkit/application.h>
 #include <xkit/xbus_client.h>
 #include <shared/protocol.h>
+#include <shared/personal_data.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -24,6 +26,11 @@ namespace {
 // ── Calling desktop services from the worker thread ──────────────────────────
 
 XBusClient* g_xbus = nullptr;   // set on the UI thread before any tool runs
+std::function<bool(const std::string&)> g_ask;   // set by the window
+
+// Whether the person lets it go ahead with `what`.
+bool allowed(const std::string& what) { return g_ask && g_ask(what); }
+const ToolOutput kRefused{"The person said no, so nothing was changed. Don't try it another way."};
 
 // Sends one request on the UI thread and waits here for its reply payload.
 std::optional<std::vector<uint8_t>> callService(const char* service, uint32_t opcode,
@@ -117,6 +124,25 @@ const std::vector<ToolSpec>& toolSpecs() {
         ev.set("reminder_minutes", prop("integer", "Remind this many minutes before; 0 for no reminder."));
         t.push_back({"add_calendar_event", "Add an event to the person's Calendar.",
                      strictObject(std::move(ev), {"title", "date", "start_time", "end_time", "location", "reminder_minutes"})});
+
+        Json days = Json::object();
+        days.set("from_date", prop("string", "First day, YYYY-MM-DD."));
+        days.set("to_date", prop("string", "Last day, YYYY-MM-DD (the same as from_date for one day; at most a year on)."));
+        t.push_back({"list_calendar_events", "The events in the person's Calendar on these days, repeating ones included.",
+                     strictObject(std::move(days), {"from_date", "to_date"})});
+
+        Json app = Json::object();
+        app.set("name", prop("string", "The app's name as the person said it, for example \"Files\" or \"text editor\"."));
+        t.push_back({"open_app", "Open one of the apps installed on this computer. If none has that name, the answer lists them.",
+                     strictObject(std::move(app), {"name"})});
+
+        t.push_back({"get_volume", "The sound volume (0-100) and whether it's muted.", strictObject(Json::object(), {})});
+        Json level = Json::object();
+        level.set("level", prop("integer", "The new volume, 0-100. Above 0 also unmutes."));
+        t.push_back({"set_volume", "Set the sound volume. The person is asked first.", strictObject(std::move(level), {"level"})});
+        Json mute = Json::object();
+        mute.set("muted", prop("boolean", "true to mute the sound, false to unmute it."));
+        t.push_back({"set_mute", "Mute or unmute the sound. The person is asked first.", strictObject(std::move(mute), {"muted"})});
         return t;
     }();
     return specs;
@@ -147,6 +173,7 @@ ToolOutput toolWeather() {
 }
 
 ToolOutput toolCreateNote(const Json& in) {
+    if (!allowed("save a note called \u201c" + in["title"].str() + "\u201d")) return kRefused;
     NoteEntry e{};
     copyField(e.title_, sizeof(e.title_), in["title"].str());
     copyField(e.body_, sizeof(e.body_), in["body"].str());
@@ -216,11 +243,152 @@ ToolOutput toolAddEvent(const Json& in) {
     ev.reminder_min_ = static_cast<uint16_t>(rem < 0 ? 0 : rem > 10080 ? 10080 : rem);
     copyField(ev.title_, sizeof(ev.title_), in["title"].str());
     copyField(ev.location_, sizeof(ev.location_), in["location"].str());
+    if (!allowed("add \u201c" + in["title"].str() + "\u201d to the calendar on " + in["date"].str() +
+                 (start.empty() ? " (all day)" : " at " + start)))
+        return kRefused;
     auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev));
     if (!r) return {"The Calendar service didn't answer.", true};
     auto ack = replyAs<CalendarEvent>(*r);
     if (ack.id_ == 0) return {"Calendar refused the event.", true};
     return {"Event added to the calendar (id " + std::to_string(ack.id_) + ")."};
+}
+
+ToolOutput toolListEvents(const Json& in) {
+    const int from = personal::dayFrom(in["from_date"].str());
+    const int to = personal::dayFrom(in["to_date"].str());
+    if (from == personal::kNoDay || to == personal::kNoDay) return {"Dates must be YYYY-MM-DD.", true};
+    if (to < from || to - from > 366) return {"to_date must be on or after from_date, and within a year of it.", true};
+    // A month at a time, an event a page, repeating ones on each of their days.
+    // (The calendar's whole-range answer is the Calendar app's alone: it has
+    // people's birthdays in it.)
+    struct Row { int on; CalendarEventPage e; };
+    std::vector<Row> rows;
+    personal::Date d = personal::dateOf(from);
+    const personal::Date last = personal::dateOf(to);
+    for (int asked = 0; d.year < last.year || (d.year == last.year && d.month <= last.month);) {
+        for (uint32_t page = 0;; ++page) {
+            if (++asked > 600) return {"The calendar has too many events on those days to list.", true};
+            CalendarListRequest req{};
+            req.year_ = static_cast<uint16_t>(d.year);
+            req.month_ = static_cast<uint8_t>(d.month);
+            req.page_ = page;
+            auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::ListEvents), &req, sizeof(req));
+            if (!r) return {"The Calendar service didn't answer.", true};
+            const auto p = replyAs<CalendarEventPage>(*r);
+            if (!p.valid_) break;
+            const int on = personal::dayOf(p.year_, p.month_, p.day_);
+            if (on >= from && on <= to) rows.push_back({on, p});
+            if (page + 1 >= p.total_) break;
+        }
+        if (++d.month > 12) { d.month = 1; ++d.year; }
+    }
+    if (rows.empty()) return {"No events on those days."};
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        const int as = a.e.hour_ * 60 + a.e.minute_, bs = b.e.hour_ * 60 + b.e.minute_;
+        return a.on != b.on ? a.on < b.on : a.e.all_day_ != b.e.all_day_ ? a.e.all_day_ > b.e.all_day_ : as < bs;
+    });
+    std::string out;
+    size_t shown = 0;
+    for (const auto& row : rows) {
+        if (shown == 50) { out += "…and " + std::to_string(rows.size() - shown) + " more\n"; break; }
+        char when[16];
+        std::snprintf(when, sizeof(when), "%02u:%02u-%02u:%02u", row.e.hour_, row.e.minute_, row.e.end_hour_, row.e.end_minute_);
+        out += personal::dayText(row.on) + " " + (row.e.all_day_ ? std::string("all day") : std::string(when)) + " " +
+               field(row.e.title_, sizeof(row.e.title_));
+        const std::string place = field(row.e.location_, sizeof(row.e.location_));
+        if (!place.empty()) out += " (" + place + ")";
+        out += "\n";
+        ++shown;
+    }
+    return {out};
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+std::string squashed(const std::string& s) {   // "Text Editor" and "texteditor" alike
+    std::string out;
+    for (char c : lower(s)) if (c != ' ' && c != '-' && c != '_') out += c;
+    return out;
+}
+
+ToolOutput toolOpenApp(const Json& in) {
+    const std::string want = squashed(in["name"].str());
+    if (want.empty()) return {"Which app? The name was empty.", true};
+    struct App { std::string id, name; };
+    std::vector<App> apps;
+    for (uint32_t page = 0; page < 300; ++page) {
+        auto r = callService("com.freebsdx.AppManager", static_cast<uint32_t>(AppManagerOpcode::ListApps), &page, sizeof(page));
+        if (!r) return {"The app list didn't come.", true};
+        const auto l = replyAs<AppList>(*r);
+        if (l.count_ == 0) break;
+        apps.push_back({field(l.app_.identifier_, sizeof(l.app_.identifier_)), field(l.app_.name_, sizeof(l.app_.name_))});
+        if (!l.has_more_) break;
+    }
+    // Its name; else one name containing what was said; else the last part of its id.
+    const App* found = nullptr;
+    for (const auto& a : apps) if (squashed(a.name) == want) { found = &a; break; }
+    if (!found) {
+        const App* only = nullptr;
+        int n = 0;
+        for (const auto& a : apps) if (squashed(a.name).find(want) != std::string::npos) { only = &a; ++n; }
+        if (n == 1) found = only;
+    }
+    if (!found)
+        for (const auto& a : apps) if (squashed(a.id.substr(a.id.rfind('.') + 1)) == want) { found = &a; break; }
+    if (!found) {
+        std::string names;
+        for (const auto& a : apps) names += (names.empty() ? "" : ", ") + a.name;
+        return {"No app is called that. The installed apps: " + (names.empty() ? std::string("none were listed") : names) + "."};
+    }
+    ShellLaunchRequest req{};
+    copyField(req.app_id_, sizeof(req.app_id_), found->id);
+    const std::vector<uint8_t> bytes(reinterpret_cast<const uint8_t*>(&req), reinterpret_cast<const uint8_t*>(&req) + sizeof(req));
+    XApplication::post([bytes] {
+        if (g_xbus) g_xbus->Call("com.freebsdx.Shell", static_cast<uint32_t>(ShellOpcode::LaunchWithFile), {bytes.data(), bytes.size()}, nullptr);
+    });
+    return {"Opened " + found->name + "."};
+}
+
+std::optional<AudioVolumeState> volumeNow() {
+    auto r = callService("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::GetVolume), nullptr, 0);
+    if (!r) return std::nullopt;
+    return replyAs<AudioVolumeState>(*r);
+}
+
+std::string describeVolume(const AudioVolumeState& v) {
+    return "The volume is " + std::to_string(v.volume_) + "%" + (v.muted_ ? ", muted." : ".");
+}
+
+ToolOutput toolGetVolume() {
+    const auto v = volumeNow();
+    if (!v) return {"The sound service didn't answer.", true};
+    return {describeVolume(*v)};
+}
+
+ToolOutput setVolume(uint32_t level, uint32_t muted) {
+    AudioVolumeRequest req{};
+    req.volume_ = level;     // over 100: leave it
+    req.muted_ = muted;      // 0xFF: leave it
+    if (!callService("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::SetVolume), &req, sizeof(req)))
+        return {"The sound service didn't answer.", true};
+    const auto v = volumeNow();
+    return {v ? "Done. " + describeVolume(*v) : std::string("Done.")};
+}
+
+ToolOutput toolSetVolume(const Json& in) {
+    const double asked = in["level"].num(-1);
+    if (asked < 0 || asked > 100) return {"level must be 0-100.", true};
+    const auto level = static_cast<uint32_t>(asked + 0.5);
+    if (!allowed("set the volume to " + std::to_string(level) + "%")) return kRefused;
+    return setVolume(level, 0xFF);
+}
+
+ToolOutput toolSetMute(const Json& in) {
+    const bool mute = in["muted"].boolean(true);
+    if (!allowed(mute ? "mute the sound" : "unmute the sound")) return kRefused;
+    return setVolume(0xFF, mute ? 1u : 0u);
 }
 
 }  // namespace
@@ -231,6 +399,11 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "create_note") return toolCreateNote(input);
     if (name == "search_notes") return toolSearchNotes(input);
     if (name == "add_calendar_event") return toolAddEvent(input);
+    if (name == "list_calendar_events") return toolListEvents(input);
+    if (name == "open_app") return toolOpenApp(input);
+    if (name == "get_volume") return toolGetVolume();
+    if (name == "set_volume") return toolSetVolume(input);
+    if (name == "set_mute") return toolSetMute(input);
     return {"No such tool: " + name, true};
 }
 
@@ -240,9 +413,14 @@ std::string toolActivity(const std::string& name) {
     if (name == "create_note") return "saving a note";
     if (name == "search_notes") return "searching your notes";
     if (name == "add_calendar_event") return "adding a calendar event";
+    if (name == "list_calendar_events") return "looking at your calendar";
+    if (name == "open_app") return "opening an app";
+    if (name == "get_volume") return "checking the volume";
+    if (name == "set_volume" || name == "set_mute") return "changing the volume";
     return name;
 }
 
 void setToolBus(XBusClient* xbus) { g_xbus = xbus; }
+void setAsk(std::function<bool(const std::string&)> ask) { g_ask = std::move(ask); }
 
 }  // namespace assistant
