@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# The Assistant's voice: reads its answers aloud with Piper (https://github.com/OHF-Voice/piper1-gpl),
+# on this computer. Started at login (~/.config/autostart/freebsdx-voice.desktop),
+# it listens on 127.0.0.1 only and is sent the words to say:
+#
+#   POST /v1/speak  {"text": "..."}   ->  200, audio/L16: 44.1 kHz, 16-bit, stereo
+#   GET  /health                      ->  200 once it can speak
+#
+# Piper is a separate program (GPLv3+) that this script runs, the way a terminal
+# runs one: nothing of it is part of the Assistant, which stays MIT. Each voice
+# is kept loaded (a sentence then takes about a second), one Piper per voice.
+#
+# Voices are the *.onnx files (with their .onnx.json) in ~/.freebsdx-assistant/voices:
+# a Korean one (ko_*) says what has Hangul in it, the first other one the rest.
+#
+# MIT License, (c) 2026 The FreeBSD-X Project.
+
+import array
+import http.server
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+PORT = int(os.environ.get("FREEBSDX_VOICE_PORT", "5124"))
+VOICES = os.path.expanduser(os.environ.get("FREEBSDX_VOICES", "~/.freebsdx-assistant/voices"))
+PIPER = shutil.which("piper") or "/usr/local/bin/piper"
+MAX_TEXT = 2000           # characters in one request
+OUT_RATE = 44100          # what the desktop's sound service plays
+
+
+def log(*a):
+    print("freebsdx-voice:", *a, file=sys.stderr, flush=True)
+
+
+class Voice:
+    """One Piper, kept running, that turns a line of text into a WAV file."""
+
+    def __init__(self, model, work):
+        self.model = model
+        self.work = work
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            ["nice", "-n", "10", PIPER, "-m", self.model, "--json-input", "-d", self.work],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+    def say(self, text):
+        with self.lock:
+            for _ in range(2):    # once more if it had stopped
+                if self.proc is None or self.proc.poll() is not None:
+                    self.start()
+                try:
+                    self.proc.stdin.write(json.dumps({"text": text}) + "\n")
+                    self.proc.stdin.flush()
+                    path = self.proc.stdout.readline().strip()
+                except (BrokenPipeError, OSError):
+                    path = ""
+                if path:
+                    try:
+                        with open(path, "rb") as f:
+                            return f.read()
+                    finally:
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+                self.proc = None
+            raise RuntimeError("Piper didn't answer")
+
+
+def pcm_stereo(wav):
+    """A WAV (Piper writes 32-bit float, mono) as 44.1 kHz 16-bit stereo bytes."""
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise ValueError("not a WAV")
+    fmt = data = None
+    i = 12
+    while i + 8 <= len(wav):
+        tag, size = wav[i:i + 4], struct.unpack_from("<I", wav, i + 4)[0]
+        if tag == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", wav, i + 8)
+        elif tag == b"data":
+            data = wav[i + 8:i + 8 + size]
+        i += 8 + size + (size & 1)
+    if not fmt or data is None:
+        raise ValueError("a WAV without its format or sound")
+    kind, channels, rate, _, _, bits = fmt
+    if kind == 3 and bits == 32:
+        samples = array.array("f", data[:len(data) - len(data) % 4])
+        mono = [max(-1.0, min(1.0, x)) * 32767.0 for x in samples[::channels]]
+    elif kind == 1 and bits == 16:
+        samples = array.array("h", data[:len(data) - len(data) % 2])
+        mono = [float(x) for x in samples[::channels]]
+    else:
+        raise ValueError(f"a WAV this can't read (format {kind}, {bits} bits)")
+    if sys.byteorder != "little":
+        samples.byteswap()
+    n = len(mono)
+    out = array.array("h")
+    if n:
+        count = n * OUT_RATE // rate
+        step = rate / OUT_RATE
+        for k in range(count):
+            pos = k * step
+            j = int(pos)
+            frac = pos - j
+            a = mono[j]
+            b = mono[j + 1] if j + 1 < n else a
+            v = int(a + (b - a) * frac)
+            out.append(v)
+            out.append(v)
+    return out.tobytes()
+
+
+def has_hangul(text):
+    return any("가" <= ch <= "힣" or "ㄱ" <= ch <= "ㆎ" for ch in text)
+
+
+def main():
+    models = sorted(os.path.join(VOICES, f) for f in os.listdir(VOICES)) if os.path.isdir(VOICES) else []
+    models = [m for m in models if m.endswith(".onnx") and os.path.exists(m + ".json")]
+    if not models:
+        log("no voices in", VOICES)
+        return 1
+    work = tempfile.mkdtemp(prefix="freebsdx-voice-")
+    korean = next((m for m in models if os.path.basename(m).startswith("ko_")), None)
+    other = next((m for m in models if m != korean), korean)
+    voices = {}
+    for key, model in (("ko", korean), ("other", other)):
+        if model:
+            voices[key] = voices.get("x" + model) or Voice(model, work)
+            voices["x" + model] = voices[key]
+    for v in {id(v): v for v in voices.values()}.values():
+        v.start()             # loaded now, not at the first answer
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def reply(self, code, body=b"", kind="text/plain"):
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.reply(200, b"ok\n") if self.path == "/health" else self.reply(404)
+
+        def do_POST(self):
+            if self.path != "/v1/speak":
+                return self.reply(404)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if size > 64 * 1024:
+                    return self.reply(413, b"too long\n")
+                text = str(json.loads(self.rfile.read(size) or b"{}").get("text", ""))
+            except (ValueError, AttributeError):
+                return self.reply(400, b"send {\"text\": ...}\n")
+            text = " ".join(text.split())[:MAX_TEXT]
+            if not text:
+                return self.reply(400, b"nothing to say\n")
+            voice = voices.get("ko") if has_hangul(text) and "ko" in voices else voices.get("other") or voices["ko"]
+            try:
+                pcm = pcm_stereo(voice.say(text))
+            except (RuntimeError, ValueError) as e:
+                log(e)
+                return self.reply(500, (str(e) + "\n").encode())
+            self.reply(200, pcm, "audio/L16; rate=44100; channels=2")
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    log(f"speaking on 127.0.0.1:{PORT} with", ", ".join(os.path.basename(m) for m in (korean, other) if m))
+    try:
+        server.serve_forever()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

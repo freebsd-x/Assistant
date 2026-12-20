@@ -8,7 +8,7 @@ project('assistant', 'cpp',
 
 # Voice input when whisper.cpp is installed (pkg install whisper.cpp).
 whisper_dep = dependency('whisper', required : get_option('voice'))
-assistant_srcs = ['src/main.cc', 'src/chat.cc', 'src/chats.cc', 'src/http.cc', 'src/servers.cc', 'src/store.cc', 'src/tools.cc']
+assistant_srcs = ['src/main.cc', 'src/chat.cc', 'src/chats.cc', 'src/http.cc', 'src/servers.cc', 'src/speech.cc', 'src/store.cc', 'src/tools.cc']
 assistant_args = []
 if whisper_dep.found()
   assistant_srcs += 'src/voice.cc'
@@ -25,6 +25,8 @@ test('endpoint', executable('endpoint_test', 'tests/endpoint_test.cc'))
 test('json', test_json)
 test('chat', executable('chat_test', 'tests/chat_test.cc', 'src/chat.cc', 'src/chats.cc', 'src/http.cc', 'src/servers.cc',
                         'src/store.cc', 'src/tools.cc',
+  dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
+test('speech', executable('speech_test', 'tests/speech_test.cc', 'src/speech.cc', 'src/http.cc', 'src/servers.cc',
   dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
 
 # Needs a speech model and a recording, so it isn't run by `meson test`:

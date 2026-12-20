@@ -136,6 +136,8 @@ Json Settings::toJson() const {
     Json j = Json::object();
     j.set("server", server);
     if (!name.empty()) j.set("name", name);
+    if (speak != "off") j.set("speak", speak);
+    if (!voice_server.empty()) j.set("voice_server", voice_server);
     Json all = Json::object();
     for (const auto& [id, s] : by_server) {
         Json o = Json::object();
@@ -152,6 +154,8 @@ Settings Settings::fromJson(const Json& j) {
     Settings s;
     if (!j["server"].str().empty()) s.server = presetFor(j["server"].str()).id;
     s.name = cleanName(j["name"].str());
+    if (const std::string sp = j["speak"].str(); sp == "voice" || sp == "always") s.speak = sp;
+    s.voice_server = j["voice_server"].str();
     for (const auto& [id, o] : j["servers"].fields()) {
         if (presetFor(id).id != id) continue;   // a server no longer offered
         ServerSettings& e = s.of(id);

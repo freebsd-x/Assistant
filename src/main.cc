@@ -9,6 +9,7 @@
 #include "chats.h"
 #include "http.h"
 #include "servers.h"
+#include "speech.h"
 #include "store.h"
 #include "tools.h"
 #ifdef ASSISTANT_VOICE
@@ -16,6 +17,7 @@
 #endif
 
 #include <xkit/application.h>
+#include <xkit/audio_player.h>
 #include <xkit/translator.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
@@ -102,6 +104,15 @@ static void showName(const std::string& chosen) {
     const std::string name = chosen.empty() ? "Assistant" : chosen;
     if (g_title) g_title->setText(name);
     XApplication::setTitle(name);
+}
+
+// Answers read aloud (Settings: Read aloud), through the desktop's sound service.
+static Speaker g_speaker;
+static std::unique_ptr<AudioPlayer> g_player;
+static bool g_by_voice = false;   // the question being sent was spoken
+// `speak` is the setting: "off", "voice" or "always".
+static bool wantsSpoken(const std::string& speak, bool by_voice) {
+    return speak == "always" || (speak == "voice" && by_voice);
 }
 
 // A change the AI wants to make, waiting for Allow or Don't Allow (tools.h's setAsk).
@@ -244,29 +255,62 @@ int main(int argc, char* argv[]) {
     send_btn->setColor(kWhite);
 
     // While an answer is being written, Stop is where Send was (and Esc does it too).
-    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { answerAsk(false); convo.cancel(); });
+    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { answerAsk(false); convo.cancel(); g_speaker.stop(); });
     stop_btn->setPadding(8.0f);
     stop_btn->setVisibility(false);
     stop_btn->setAccessibilityLabel("Stop the answer");
 
-    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn] {
+    // Reads `answer` aloud; Stop (and Esc) stay until it's done.
+    const std::string reading = "Reading the answer aloud… (Stop or Esc stops it)";
+    auto read_aloud = [status, stop_btn, reading](const std::string& answer) {
+        Url where;
+        std::string why;
+        if (!parseUrl(settings.voice_server.empty() ? defaultVoiceServer() : settings.voice_server, where, why)) {
+            status->setText("The voice helper's address isn't right: " + why);
+            return;
+        }
+        status->setText(reading);
+        stop_btn->setVisibility(true);
+        g_speaker.say(where, answer,
+            [status](const std::string& problem) { XApplication::post([status, problem] { status->setText(problem); }); },
+            [status, stop_btn, reading] {
+                XApplication::post([status, stop_btn, reading] {
+                    if (g_speaker.speaking()) return;   // (saying the next answer already)
+                    if (status->text() == reading) status->setText("");
+                    if (!convo.busy()) stop_btn->setVisibility(false);
+                    XApplication::requestFrame();
+                });
+            });
+    };
+
+    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, read_aloud] {
         std::string text = trim(input->text());
+        const bool by_voice = std::exchange(g_by_voice, false);
         if (text.empty() || convo.busy()) return;
         if (!convo.configured()) { status->setText("Choose an AI server first: press Settings."); return; }
+        g_speaker.stop();   // a new question: the last answer has been heard enough
         input->setText("");
         append("You", text);
         status->setText("Thinking…");
         send_btn->setVisibility(false);
         stop_btn->setVisibility(true);
+        // The answer's words as they come, to read aloud when it's done.
+        auto answer = std::make_shared<std::string>();
+        const std::string speaker = convo.config().speaker;
         convo.ask(text, Callbacks{
-            [append, status](const std::string& who, const std::string& said) { append(who, said); status->setText("Thinking…"); },
-            more_text,
+            [append, status, answer, speaker](const std::string& who, const std::string& said) {
+                if (who == speaker) *answer = said;   // (the last one is the answer)
+                append(who, said);
+                status->setText("Thinking…");
+            },
+            [more_text, answer](const std::string& more) { *answer += more; more_text(more); },
             [status](const std::string& s) { status->setText(s); },
-            [status, send_btn, stop_btn, keep_chat] {
+            [status, send_btn, stop_btn, keep_chat, answer, by_voice, read_aloud] {
                 if (status->text().ends_with("…")) status->setText("");
                 send_btn->setVisibility(true);
                 stop_btn->setVisibility(false);
                 if (!keep_chat()) status->setText("This chat couldn't be saved.");
+                else if (!convo.cancelled() && wantsSpoken(settings.speak, by_voice) && !answer->empty()) read_aloud(*answer);
             },
         });
     };
@@ -287,6 +331,7 @@ int main(int argc, char* argv[]) {
                 if (!error.empty()) { status->setText(error); return; }
                 status->setText("");
                 input->setText(text);
+                g_by_voice = true;
                 send();
             });
         });
@@ -294,6 +339,7 @@ int main(int argc, char* argv[]) {
     g_listen = [status, speak_label, finish_ptr] {
         if (voice.recording()) { (*finish_ptr)(); return; }
         if (convo.busy()) return;
+        g_speaker.stop();   // not while it's talking: the microphone would hear it
         if (!voice.available()) { status->setText(voice.unavailableReason()); return; }
         // The desktop's microphone switch wins: don't listen while it's off.
         if (!g_xbus) return;
@@ -350,6 +396,10 @@ int main(int argc, char* argv[]) {
     auto name_input = std::make_shared<TextInputWidget>("");   // what you call it (for every server)
     name_input->setPlaceholder("Assistant (or the server's own name)");
     name_input->setFlexGrow(1.0f);
+    static const char* const kSpeakIds[] = {"off", "voice", "always"};
+    auto speak_pick = std::make_shared<DropdownWidget>(
+        std::vector<std::string>{"Off", "When I ask by voice", "Always"}, 0);
+    speak_pick->setFlexGrow(1.0f);
     std::vector<std::string> claude_labels;
     for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(m.label);
     auto claude_pick = std::make_shared<DropdownWidget>(std::move(claude_labels), 0);
@@ -386,8 +436,8 @@ int main(int argc, char* argv[]) {
         });
     server_pick->setFlexGrow(1.0f);
 
-    auto save_settings = [editing, url_input, model_input, key_input, name_input, claude_pick, status, settings_shown,
-                          rebuild, apply_settings] {
+    auto save_settings = [editing, url_input, model_input, key_input, name_input, claude_pick, speak_pick, status,
+                          settings_shown, rebuild, apply_settings] {
         if (convo.busy()) { status->setText("Wait for the answer (or press Stop) before changing the server."); return; }
         const Preset& p = presetFor(*editing);
         ServerSettings e;
@@ -408,6 +458,9 @@ int main(int argc, char* argv[]) {
         settings.server = p.id;
         settings.of(p.id) = e;
         settings.name = cleanName(name_input->text());
+        const int sp = speak_pick->selected();
+        settings.speak = kSpeakIds[sp >= 0 && sp < 3 ? sp : 0];
+        if (settings.speak == "off") g_speaker.stop();
         const bool saved = saveSettings(settings);
         if (apply_settings(true)) {
             *settings_shown = false;
@@ -455,9 +508,10 @@ int main(int argc, char* argv[]) {
     buttons->addChild(save_btn);
 
     auto build_panel = [settings_panel, editing, server_pick, url_input, model_input, key_input, name_input, claude_pick,
-                        buttons, label, row] {
+                        speak_pick, buttons, label, row] {
         settings_panel->clearChildren();
         settings_panel->addChild(row(label("Name"), name_input));
+        settings_panel->addChild(row(label("Read aloud"), speak_pick));
         settings_panel->addChild(row(label("Server"), server_pick));
         settings_panel->addChild(row(label("Address"), url_input));
         settings_panel->addChild(row(label("Model"), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
@@ -568,7 +622,7 @@ int main(int argc, char* argv[]) {
     });
     chats_btn->setPadding(6.0f);
     auto settings_btn = std::make_shared<ButtonWidget>("Settings", [settings_shown, chats_shown, rebuild, editing, server_pick,
-                                                                    load_fields, name_input] {
+                                                                    load_fields, name_input, speak_pick] {
         *settings_shown = !*settings_shown;
         if (*settings_shown) *chats_shown = false;
         if (*settings_shown) {   // start from what's in use
@@ -577,6 +631,7 @@ int main(int argc, char* argv[]) {
                 if (settings.server == presets()[i].id) server_pick->setSelected(static_cast<int>(i));
             load_fields(*editing);
             name_input->setText(settings.name);
+            speak_pick->setSelected(settings.speak == "always" ? 2 : settings.speak == "voice" ? 1 : 0);
         }
         (*rebuild)();
     });
@@ -683,13 +738,23 @@ int main(int argc, char* argv[]) {
             });
             if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
             setToolBus(&xbus);
+            g_player = std::make_unique<AudioPlayer>(xbus);
+            g_speaker.setOutput(
+                [](std::vector<int16_t> samples, std::function<bool()> still) {
+                    XApplication::post([samples = std::move(samples), still = std::move(still)] {
+                        if (still() && g_player) (void)g_player->play(samples);
+                    });
+                },
+                [] { XApplication::post([] { if (g_player) g_player->stop(); }); });
             setStopped([] { return convo.cancelled(); });
             showName(settings.name);
-            // Esc stops an answer being written.
+            // Esc stops an answer being written, or being read aloud.
             XApplication::setOnShortcut([](const InputMessage& e) {
-                if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1 || !convo.busy()) return false;
+                if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1) return false;
+                if (!convo.busy() && !g_speaker.speaking()) return false;
                 answerAsk(false);
                 convo.cancel();
+                g_speaker.stop();
                 return true;
             });
         });

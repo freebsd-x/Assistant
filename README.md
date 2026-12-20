@@ -98,6 +98,44 @@ after adding one. It respects the desktop's microphone switch: while the mic is
 muted it won't listen. The app is built with voice only when whisper.cpp is
 installed (`-Dvoice=disabled` leaves it out).
 
+## Answers read aloud
+
+In **Settings**, **Read aloud** says when it reads its answers out: **Off** (as it
+starts), **When I ask by voice** (you pressed Speak, or Super+H), or **Always**.
+It says the words, not the formatting: no code, web addresses or list marks. It
+starts with the first sentence about a second after the answer, and makes the
+rest while that plays. **Stop** or **Esc** stops it; asking something new, or
+pressing Speak, does too, so the microphone doesn't hear it.
+
+The voice is made on this computer by [Piper](https://github.com/OHF-Voice/piper1-gpl),
+run by a small helper started at login (`tools/freebsdx-voice`, listening on
+127.0.0.1:5124 only). Piper is GPLv3+ and stays a separate program: nothing of it
+is in the Assistant, which is MIT. The first time, the desktop asks you to allow
+the Assistant to connect to the helper, as for an AI server.
+
+Once:
+
+```sh
+sudo pkg install piper
+mkdir -p ~/.freebsdx-assistant/voices && cd ~/.freebsdx-assistant/voices
+v=https://huggingface.co/rhasspy/piper-voices/resolve/main
+fetch $v/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx \
+      $v/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json   # English, 64 MB
+fetch $v/ko/ko_KR/kss/medium/ko_KR-kss-medium.onnx \
+      $v/ko/ko_KR/kss/medium/ko_KR-kss-medium.onnx.json             # Korean, 63 MB
+install -m 755 tools/freebsdx-voice ~/.local/bin/
+install -m 644 tools/freebsdx-voice.desktop ~/.config/autostart/
+```
+
+Then sign out and in again (or run `~/.local/bin/freebsdx-voice &`). A Korean voice
+(`ko_*`) says what has Hangul in it, another voice the rest. Each voice comes
+with its own licence, apart from Piper's: see its `MODEL_CARD` next to it on
+Hugging Face. LJ Speech (English) is from public-domain recordings; KSS (Korean)
+is CC BY-NC-SA 4.0, for non-commercial use. The helper keeps each voice loaded
+(about 115 MB of memory for the English one, 160 MB for the Korean one); a
+sentence then takes about a second. An answer with Hangul in it is said in the
+Korean voice, English words in it too.
+
 ## Build
 
 ```sh

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Assistant voice (Piper)
+Comment=Reads the Assistant's answers aloud, at 127.0.0.1:5124
+Exec=sh -c 'exec "$HOME/.local/bin/freebsdx-voice" 2>>"$HOME/.freebsdx-assistant/voice.log"'
+X-GNOME-Autostart-enabled=true
