@@ -3,8 +3,11 @@
 #include "../src/chat.h"
 #include "../src/chats.h"
 #include "../src/servers.h"
+#include "../src/tools.h"
 
 #include <cstdio>
+#include <ctime>
+#include <cstdlib>
 #include <string>
 
 using namespace assistant;
@@ -369,10 +372,26 @@ static void kept() {
     CHECK(plainMessages({}).size() == 0);
 }
 
+// The date and time go with each question; a made-up date is sent back.
+static void dates() {
+    setenv("TZ", "Asia/Seoul", 1);
+    tzset();
+    const std::time_t monday = 1797813000;   // 2026-12-21 09:30 KST
+    CHECK(withNow("내일 일정", monday) == "내일 일정\n\n(Now: Monday 2026-12-21 09:30.)");
+    CHECK(dateProblem("2026-12-22", monday).empty());
+    CHECK(dateProblem("2026-12-21", monday).empty());                  // today
+    CHECK(dateProblem("2028-12-01", monday).empty());                  // within two years
+    CHECK(dateProblem("2023-10-15", monday).starts_with("2023-10-15 is in the past (today is 2026-12-21)"));
+    CHECK(dateProblem("2026-12-20", monday).find("in the past") != std::string::npos);
+    CHECK(dateProblem("2030-01-01", monday).find("more than two years") != std::string::npos);
+    CHECK(dateProblem("tomorrow", monday) == "The date must be YYYY-MM-DD.");
+}
+
 int main() {
     addresses();
     settings();
     names();
+    dates();
     anthropic();
     openai();
     streams();

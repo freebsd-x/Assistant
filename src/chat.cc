@@ -1,6 +1,9 @@
 #include "chat.h"
 
+#include <ctime>
+
 #include "http.h"
+#include "quick.h"
 #include "store.h"
 
 #include <xkit/application.h>
@@ -23,8 +26,10 @@ constexpr const char* kSystemPrompt =
     "sentence or a short paragraph, no Markdown headings or tables (the window shows plain "
     "text). Use the tools when the person's request needs this computer's information or "
     "should change something on it: their notes, their calendar, the weather, the time. "
+    "Each of the person's messages ends with the date and time where they are, in brackets "
+    "(\"(Now: …)\"): use it for words like \"tomorrow\" or \"Friday\", and don't repeat it. "
     "Before adding a calendar event, make sure you know the date and time; ask if the "
-    "person didn't say, and use get_current_time to resolve words like \"tomorrow\". After a "
+    "person didn't say. After a "
     "tool changes something, say in one line what was done. If no tool can do what was "
     "asked, say so instead of guessing.";
 
@@ -187,6 +192,14 @@ Reply readOpenAi(const Json& resp) {
     r.message = obj({{"role", "assistant"}, {"content", r.text.empty() && !r.calls.empty() ? Json() : Json(r.text)}});
     if (!r.calls.empty()) r.message.set("tool_calls", std::move(calls));
     return r;
+}
+
+std::string withNow(const std::string& question, std::time_t now) {
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    char when[64];
+    std::strftime(when, sizeof(when), "%A %Y-%m-%d %H:%M", &lt);
+    return question + "\n\n(Now: " + when + ".)";
 }
 
 std::string localWarmup(const ServerConfig& c) {
@@ -439,7 +452,24 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
     // The turn joins the history only if it completes: a failed request leaves
     // the conversation as it was, so it can simply be asked again. Stopped, it
     // joins with the words that were shown.
-    messages.push(obj({{"role", "user"}, {"content", text}}));
+    std::string question = withNow(text, std::time(nullptr));
+    // An everyday command is done here, without the model (quick.h); weather is
+    // looked up here, and the model only words the answer.
+    if (const auto q = with_tools ? quickCommand(text) : std::nullopt) {
+        status(toolActivity(q->tool) + "\u2026");
+        const ToolOutput out = runQuick(*q);
+        if (q->kind == QuickCommand::Kind::Do) {
+            const std::string answer = quickAnswer(text, *q, out);
+            fbx::xkit::XApplication::post([f = cb.say, who, answer] { f(who, answer); });
+            messages.push(obj({{"role", "user"}, {"content", question}}));
+            messages.push(obj({{"role", "assistant"}, {"content", answer}}));
+            std::lock_guard l(m_);
+            messages_ = std::move(messages);
+            return;
+        }
+        if (!out.error) question += "\n\n" + quickNote(*q, out);
+    }
+    messages.push(obj({{"role", "user"}, {"content", question}}));
     std::string partial;   // this answer's words so far
     const auto stopped = [&] {
         if (const std::string said = trim(partial); !said.empty()) {

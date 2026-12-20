@@ -209,13 +209,14 @@ const std::vector<ToolSpec>& toolSpecs() {
                      strictObject(std::move(change), {"setting", "value"})});
 
         Json timer = Json::object();
-        timer.set("minutes", prop("number", "How long, in minutes (0.5 is 30 seconds)."));
+        timer.set("minutes", prop("number", "How long, in minutes: 30 seconds is 0.5, 10 minutes is 10, an hour and a half is 90."));
         timer.set("label", prop("string", "What it's for, or \"\"."));
         t.push_back({"set_timer", "Start a timer in Clock. Clock asks the person (Allow / Don't Allow) and the answer says which.",
                      strictObject(std::move(timer), {"minutes", "label"})});
         Json alarm = Json::object();
         alarm.set("time", prop("string", "When, as 24-hour HH:MM."));
-        alarm.set("repeat", prop("string", "once, weekdays, weekends, every day, or days like \"mon,wed,fri\"."));
+        alarm.set("repeat", prop("string", "\"once\" unless the person said it repeats; else weekdays, weekends, every day, "
+                                            "or days like \"mon,wed,fri\"."));
         alarm.set("label", prop("string", "What it's for, or \"\"."));
         t.push_back({"set_alarm", "Set an alarm in Clock. Clock asks the person (Allow / Don't Allow) and the answer says which.",
                      strictObject(std::move(alarm), {"time", "repeat", "label"})});
@@ -295,7 +296,29 @@ bool parseHourMinute(const std::string& s, uint8_t& h, uint8_t& m) {
     return true;
 }
 
+}  // namespace
+
+std::string dateProblem(const std::string& date, std::time_t now) {
+    const int day = personal::dayFrom(date);
+    if (day == personal::kNoDay) return "The date must be YYYY-MM-DD.";
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    char today_text[16];
+    std::strftime(today_text, sizeof(today_text), "%Y-%m-%d", &lt);
+    const int today = personal::dayFrom(today_text);
+    if (day < today)
+        return date + " is in the past (today is " + today_text + "). Ask the person which day they mean.";
+    if (day > today + 2 * 366)
+        return date + " is more than two years away (today is " + today_text + "). Check the date with the person.";
+    return "";
+}
+
+namespace {
+
 ToolOutput toolAddEvent(const Json& in) {
+    // (A small model makes up a date when none was given: one in the past, or
+    // years away, is sent back to ask.)
+    if (const std::string why = dateProblem(in["date"].str(), std::time(nullptr)); !why.empty()) return {why, true};
     CalendarEvent ev{};
     int y, mo, d;
     if (std::sscanf(in["date"].str().c_str(), "%d-%d-%d", &y, &mo, &d) != 3 || y < 1970 || y > 9999 ||

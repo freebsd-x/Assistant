@@ -8,6 +8,7 @@
 #include "tools.h"
 
 #include <atomic>
+#include <ctime>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -48,6 +49,12 @@ std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::v
 // every question starts with, ahead of the first one (a login script sends it).
 // Empty for any other server.
 std::string localWarmup(const ServerConfig& c);
+
+// A question as the server is sent it: with the date and time where the person
+// is, "…\n\n(Now: Monday 2026-12-21 09:30.)", so "tomorrow" and "Friday" need no
+// tool (a small model forgets to ask). At the end, so all before it stays as the
+// server has read it (the model on this PC reads the instructions at login).
+std::string withNow(const std::string& question, std::time_t now);
 
 std::vector<std::string> requestHeaders(const ServerConfig& c);
 std::string requestPath(const ServerConfig& c);

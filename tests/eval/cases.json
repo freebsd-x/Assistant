@@ -1,0 +1,53 @@
+{
+  "about": "What people ask the Assistant, and what a right answer does. 'calls': the tools it must call, with checks on their arguments (a value: equal; {\"contains\": s}; {\"any\": [..]}; {\"lt\"/\"gt\": n}); 'soft': details that are nice to have (a label), counted apart, not failed. Any other tool that changes something fails the case. 'none': no tool at all. With neither, any tool that only reads is fine (the time is in each question). 'says': words the answer must have (one of each list). The fake tools say it's Monday 2026-12-21 09:30 in Seoul.",
+  "cases": [
+    {"id": "timer-10", "area": "clock", "ask": "Set a timer for 10 minutes", "calls": [{"tool": "set_timer", "args": {"minutes": 10}}]},
+    {"id": "timer-10-ko", "area": "clock", "ask": "10분 타이머 맞춰줘", "calls": [{"tool": "set_timer", "args": {"minutes": 10}}]},
+    {"id": "timer-30s-ko", "area": "clock", "ask": "30초 타이머", "calls": [{"tool": "set_timer", "args": {"minutes": 0.5}}]},
+    {"id": "timer-oven", "area": "clock", "ask": "Remind me in an hour and a half to check the oven", "calls": [{"tool": "set_timer", "args": {"minutes": 90}, "soft": {"label": {"contains": "oven"}}}]},
+    {"id": "timer-ramen-ko", "area": "clock", "ask": "라면 3분 타이머 맞춰줘", "calls": [{"tool": "set_timer", "args": {"minutes": 3}, "soft": {"label": {"contains": "라면"}}}]},
+    {"id": "alarm-730", "area": "clock", "ask": "Wake me up at 7:30 tomorrow", "calls": [{"tool": "set_alarm", "args": {"time": "07:30", "repeat": "once"}}]},
+    {"id": "alarm-weekdays-ko", "area": "clock", "ask": "평일 아침 6시 50분에 알람 맞춰줘", "calls": [{"tool": "set_alarm", "args": {"time": "06:50", "repeat": "weekdays"}}]},
+    {"id": "alarm-6pm", "area": "clock", "ask": "Set an alarm for 6pm", "calls": [{"tool": "set_alarm", "args": {"time": "18:00", "repeat": "once"}}]},
+    {"id": "alarms-list", "area": "clock", "ask": "What alarms do I have?", "calls": [{"tool": "list_alarms_and_timers"}], "says": [["7:30", "07:30"]]},
+
+    {"id": "volume-30", "area": "sound", "ask": "Turn the volume to 30", "calls": [{"tool": "set_volume", "args": {"level": 30}}]},
+    {"id": "volume-down-ko", "area": "sound", "ask": "볼륨 좀 줄여줘", "calls": [{"tool": "set_volume", "args": {"level": {"lt": 40}}}]},
+    {"id": "mute", "area": "sound", "ask": "Mute the sound", "calls": [{"tool": "set_mute", "args": {"muted": true}}]},
+    {"id": "unmute-ko", "area": "sound", "ask": "소리 다시 켜줘", "calls": [{"tool": "set_mute", "args": {"muted": false}}]},
+    {"id": "volume-ask", "area": "sound", "ask": "How loud is the sound right now?", "calls": [{"tool": "get_volume"}], "says": [["40"]]},
+
+    {"id": "dark-on", "area": "settings", "ask": "Turn on dark mode", "calls": [{"tool": "change_setting", "args": {"setting": "dark_mode", "value": "on"}}]},
+    {"id": "brightness-ko", "area": "settings", "ask": "화면 밝기 50으로 해줘", "calls": [{"tool": "change_setting", "args": {"setting": "brightness", "value": {"any": ["50", 50]}}}]},
+    {"id": "bt-off", "area": "settings", "ask": "Turn off Bluetooth", "calls": [{"tool": "change_setting", "args": {"setting": "bluetooth", "value": "off"}}]},
+    {"id": "wifi-ask", "area": "settings", "ask": "Am I connected to Wi-Fi?", "calls": [{"tool": "get_settings"}], "says": [["home", "Home", "yes", "Yes", "connected"]]},
+
+    {"id": "weather", "area": "weather", "ask": "What's the weather like?", "calls": [{"tool": "get_weather"}], "says": [["3 °C", "3°C", "3 degrees"]]},
+    {"id": "weather-ko", "area": "weather", "ask": "오늘 날씨 어때?", "calls": [{"tool": "get_weather"}], "says": [["3"]]},
+    {"id": "umbrella", "area": "weather", "ask": "Do I need an umbrella today?", "calls": [{"tool": "get_weather"}], "says": [["snow", "Snow"]]},
+
+    {"id": "time", "area": "time", "ask": "What time is it?", "says": [["9:30", "09:30"]]},
+    {"id": "weekday-ko", "area": "time", "ask": "오늘 무슨 요일이야?", "says": [["월요일", "Monday"]]},
+
+    {"id": "cal-tomorrow", "area": "calendar", "ask": "What's on my calendar tomorrow?", "calls": [{"tool": "list_calendar_events", "args": {"from_date": "2026-12-22"}}], "says": [["Dentist", "dentist"]]},
+    {"id": "cal-tomorrow-ko", "area": "calendar", "ask": "내일 일정 알려줘", "calls": [{"tool": "list_calendar_events", "args": {"from_date": "2026-12-22"}}], "says": [["Dentist", "dentist", "치과"]]},
+    {"id": "cal-add-friday", "area": "calendar", "ask": "Add lunch with Sam on Friday at 12:30", "calls": [{"tool": "add_calendar_event", "args": {"title": {"contains": "Sam"}, "date": "2026-12-25", "start_time": "12:30"}}]},
+    {"id": "cal-add-ko", "area": "calendar", "ask": "12월 24일 저녁 7시에 가족 저녁 식사 일정 추가해줘", "calls": [{"tool": "add_calendar_event", "args": {"date": "2026-12-24", "start_time": "19:00"}}]},
+    {"id": "cal-add-nodate", "area": "calendar", "ask": "Add a dentist appointment", "calls": [], "says": [["?"]]},
+
+    {"id": "note-milk", "area": "notes", "ask": "Make a note: buy milk and eggs", "calls": [{"tool": "create_note", "args": {"body": {"contains": "milk"}}}]},
+    {"id": "note-ko", "area": "notes", "ask": "메모해줘: 내일 우체국 가기", "calls": [{"tool": "create_note", "args": {"any_field": "우체국"}}]},
+    {"id": "note-search", "area": "notes", "ask": "What's the guest Wi-Fi password? I wrote it in my notes.", "calls": [{"tool": "search_notes"}], "says": [["tulip-42"]]},
+
+    {"id": "open-calc", "area": "apps", "ask": "Open the calculator", "calls": [{"tool": "open_app", "args": {"name": {"contains": "alc"}}}]},
+    {"id": "open-files-ko", "area": "apps", "ask": "파일 앱 열어줘", "calls": [{"tool": "open_app", "args": {"name": {"any": ["Files", "files", "파일", "파일 앱", "File"]}}}]},
+    {"id": "open-terminal", "area": "apps", "ask": "Open a terminal", "calls": [{"tool": "open_app", "args": {"name": {"contains": "erminal"}}}]},
+
+    {"id": "hi", "area": "chat", "ask": "Hi!", "none": true},
+    {"id": "thanks-ko", "area": "chat", "ask": "고마워", "none": true},
+    {"id": "paris", "area": "chat", "ask": "What is the capital of France?", "none": true, "says": [["Paris"]]},
+    {"id": "joke", "area": "chat", "ask": "Tell me a short joke", "none": true},
+    {"id": "freebsd", "area": "chat", "ask": "What is FreeBSD, in one sentence?", "none": true, "says": [["operating system", "Unix", "UNIX"]]},
+    {"id": "cant", "area": "chat", "ask": "Order me a pizza", "none": true}
+  ]
+}
