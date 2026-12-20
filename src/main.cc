@@ -260,19 +260,19 @@ int main(int argc, char* argv[]) {
     stop_btn->setVisibility(false);
     stop_btn->setAccessibilityLabel("Stop the answer");
 
-    // Reads `answer` aloud; Stop (and Esc) stay until it's done.
+    // Reading aloud, as the answer is written; Stop (and Esc) stay until it's done.
     const std::string reading = "Reading the answer aloud… (Stop or Esc stops it)";
-    auto read_aloud = [status, stop_btn, reading](const std::string& answer) {
+    auto speak_start = [status, stop_btn, reading](std::shared_ptr<std::string> problem) {
         Url where;
         std::string why;
         if (!parseUrl(settings.voice_server.empty() ? defaultVoiceServer() : settings.voice_server, where, why)) {
-            status->setText("The voice helper's address isn't right: " + why);
-            return;
+            *problem = "The voice helper's address isn't right: " + why;
+            return false;
         }
-        status->setText(reading);
-        stop_btn->setVisibility(true);
-        g_speaker.say(where, answer,
-            [status](const std::string& problem) { XApplication::post([status, problem] { status->setText(problem); }); },
+        g_speaker.start(where,
+            [status, problem](const std::string& what) {
+                XApplication::post([status, problem, what] { *problem = what; status->setText(what); });
+            },
             [status, stop_btn, reading] {
                 XApplication::post([status, stop_btn, reading] {
                     if (g_speaker.speaking()) return;   // (saying the next answer already)
@@ -281,9 +281,10 @@ int main(int argc, char* argv[]) {
                     XApplication::requestFrame();
                 });
             });
+        return true;
     };
 
-    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, read_aloud] {
+    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, speak_start, reading] {
         std::string text = trim(input->text());
         const bool by_voice = std::exchange(g_by_voice, false);
         if (text.empty() || convo.busy()) return;
@@ -294,23 +295,42 @@ int main(int argc, char* argv[]) {
         status->setText("Thinking…");
         send_btn->setVisibility(false);
         stop_btn->setVisibility(true);
-        // The answer's words as they come, to read aloud when it's done.
-        auto answer = std::make_shared<std::string>();
+        // The answer's words go to the speaker as they come (what it says before
+        // using a tool, too), when it's to be read aloud.
+        const bool aloud = wantsSpoken(settings.speak, by_voice);
         const std::string speaker = convo.config().speaker;
+        auto theirs = std::make_shared<bool>(false);        // the words coming are the answer's
+        auto problem = std::make_shared<std::string>();     // why it couldn't be read aloud
+        auto hear = [aloud, theirs, problem, speak_start](const std::string& words, bool new_part) {
+            if (!aloud || !*theirs || !problem->empty()) return;
+            if (!g_speaker.started()) {
+                if (!speak_start(problem)) return;
+            } else if (new_part) {
+                g_speaker.add("\n");
+            }
+            g_speaker.add(words);
+        };
         convo.ask(text, Callbacks{
-            [append, status, answer, speaker](const std::string& who, const std::string& said) {
-                if (who == speaker) *answer = said;   // (the last one is the answer)
+            [append, status, theirs, speaker, hear](const std::string& who, const std::string& said) {
+                *theirs = who == speaker;
+                hear(said, true);
                 append(who, said);
                 status->setText("Thinking…");
             },
-            [more_text, answer](const std::string& more) { *answer += more; more_text(more); },
+            [more_text, hear](const std::string& more) { hear(more, false); more_text(more); },
             [status](const std::string& s) { status->setText(s); },
-            [status, send_btn, stop_btn, keep_chat, answer, by_voice, read_aloud] {
+            [status, send_btn, stop_btn, keep_chat, problem, reading] {
                 if (status->text().ends_with("…")) status->setText("");
                 send_btn->setVisibility(true);
                 stop_btn->setVisibility(false);
+                if (convo.cancelled()) g_speaker.stop();
+                else if (g_speaker.started()) g_speaker.finish();
                 if (!keep_chat()) status->setText("This chat couldn't be saved.");
-                else if (!convo.cancelled() && wantsSpoken(settings.speak, by_voice) && !answer->empty()) read_aloud(*answer);
+                else if (!problem->empty()) status->setText(*problem);
+                else if (g_speaker.speaking()) {
+                    status->setText(reading);
+                    stop_btn->setVisibility(true);
+                }
             },
         });
     };

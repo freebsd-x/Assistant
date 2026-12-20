@@ -47,6 +47,55 @@ static void parts() {
     CHECK(speechParts("v1.2 is out. Yes!").size() == 2);   // (a dot in a word doesn't end it)
 }
 
+// What's given out as an answer comes in pieces.
+static std::string joined(const std::vector<std::string>& v) {
+    std::string out;
+    for (const auto& x : v) out += (out.empty() ? "" : "|") + x;
+    return out;
+}
+
+static void streamed() {
+    SpeechStream st;
+    CHECK(st.add("It's sun").empty());                       // nothing finished yet
+    CHECK(st.add("ny today").empty());
+    CHECK(joined(st.add(". Take a ")) == "It's sunny today.");
+    CHECK(st.add("hat").empty());
+    CHECK(joined(st.add("\n- Drink ")) == "Take a hat.");      // the line has ended
+    CHECK(joined(st.end()) == "Drink.");                       // (cut off there: what there is)
+
+    // A sentence end inside emphasis or a link waits for the line's words to be right.
+    SpeechStream b;
+    CHECK(joined(b.add("**Warm**. See [the ")) == "Warm.");
+    CHECK(joined(b.add("forecast](https://x.example/a) now.\n")) == "See the forecast now.");
+
+    // A code block isn't said, even arriving a line at a time, nor its fence.
+    SpeechStream c;
+    CHECK(joined(c.add("Run this:\n``")) == "Run this:");
+    CHECK(c.add("`sh\nrm -rf /tmp/x. Then this.\n").empty());
+    CHECK(c.add("``").empty());
+    CHECK(joined(c.add("`\nDone. ")) == "Done.");
+    CHECK(c.end().empty());
+
+    // Korean, ended with 。 or a full stop.
+    SpeechStream k;
+    CHECK(joined(k.add("타이머를 맞췄어요. 끝나면")) == "타이머를 맞췄어요.");
+    CHECK(joined(k.end()) == "끝나면.");
+
+    // The same sentences as the whole answer at once, piece by piece.
+    const std::string answer = "# Today\n- Lunch at 12:30, with Sam.\n- Gym!\nIs that all? Yes. See https://example.com.";
+    SpeechStream w;
+    std::vector<std::string> got;
+    for (char ch : answer) for (auto& x : w.add(std::string(1, ch))) got.push_back(x);
+    for (auto& x : w.end()) got.push_back(x);
+    CHECK(joined(got) == joined(sentencesOf(speakable(answer))));
+
+    // No more than max_chars in all.
+    SpeechStream m(20);
+    CHECK(joined(m.add("One two three. Four five six. Seven. ")) == "One two three.");
+    CHECK(m.add("More words. ").empty());
+    CHECK(m.end().empty());
+}
+
 static void sound() {
     const std::string body("\x01\x00\xff\xff\x00\x80\xff\x7f\x05", 9);   // two pairs and a stray byte
     const auto s = samplesFrom(body);
@@ -72,6 +121,7 @@ static void kept() {
 int main() {
     words();
     parts();
+    streamed();
     sound();
     kept();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }

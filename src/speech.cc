@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <cstring>
 #include <thread>
 
@@ -150,7 +153,7 @@ std::string speakable(const std::string& answer, size_t max_chars) {
     return trimmed(tidy.substr(0, cut));
 }
 
-std::vector<std::string> speechParts(const std::string& text, size_t part_chars) {
+std::vector<std::string> sentencesOf(const std::string& text, size_t part_chars) {
     std::vector<std::string> sentences;
     for (size_t at = 0; at < text.size();) {
         const size_t end = sentenceEnd(text, at);
@@ -169,6 +172,11 @@ std::vector<std::string> speechParts(const std::string& text, size_t part_chars)
         }
         if (!s.empty()) sentences.push_back(std::move(s));
     }
+    return sentences;
+}
+
+std::vector<std::string> speechParts(const std::string& text, size_t part_chars) {
+    const std::vector<std::string> sentences = sentencesOf(text, part_chars);
     std::vector<std::string> parts;
     for (size_t i = 0; i < sentences.size(); ++i) {
         if (parts.size() < 2 || parts.back().size() + 1 + sentences[i].size() > part_chars)
@@ -177,6 +185,52 @@ std::vector<std::string> speechParts(const std::string& text, size_t part_chars)
             parts.back() += " " + sentences[i];
     }
     return parts;
+}
+
+// ── An answer as it's written ─────────────────────────────────────────────────
+
+std::vector<std::string> SpeechStream::add(const std::string& more) {
+    raw_ += more;
+    return take(false);
+}
+
+std::vector<std::string> SpeechStream::end() { return take(true); }
+
+std::vector<std::string> SpeechStream::take(bool all) {
+    std::string ready = raw_;
+    if (!all) {
+        // Whole lines; of the line being written, only its finished sentences.
+        const size_t nl = raw_.rfind('\n');
+        const std::string lines = nl == std::string::npos ? std::string() : raw_.substr(0, nl + 1);
+        const std::string line = nl == std::string::npos ? raw_ : raw_.substr(nl + 1);
+        size_t fences = 0;
+        for (size_t at = 0; at < lines.size();) {
+            size_t e = lines.find('\n', at);
+            if (e == std::string::npos) e = lines.size();
+            if (trimmed(lines.substr(at, e - at)).starts_with("```")) ++fences;
+            at = e + 1;
+        }
+        size_t cut = 0;
+        // (in a code block, or a fence being written: nothing of this line yet)
+        if (fences % 2 == 0 && !trimmed(line).starts_with("`"))
+            for (size_t i = 0; i + 1 < line.size(); ++i) {
+                const char c = line[i];
+                if ((c == '.' || c == '!' || c == '?') && line[i + 1] == ' ') cut = i + 1;
+                else if (startsWith(line, i, "。")) cut = i + 3;
+            }
+        ready = lines + line.substr(0, cut);
+    }
+    const std::string text = speakable(ready, std::string::npos);
+    if (text.size() <= said_) return {};
+    const std::string fresh = text.substr(said_);
+    said_ = text.size();
+    std::vector<std::string> out;
+    for (std::string& sentence : sentencesOf(fresh, part_)) {
+        if (given_ + sentence.size() > max_) { given_ = max_; break; }   // enough said
+        given_ += sentence.size() + 1;
+        out.push_back(std::move(sentence));
+    }
+    return out;
 }
 
 std::vector<int16_t> samplesFrom(const std::string& body) {
@@ -195,37 +249,61 @@ void Speaker::setOutput(Play play, Stop stop) {
     stop_ = std::move(stop);
 }
 
+struct Speaker::Utterance {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<std::string> sentences;   // to say, in order
+    bool finished = false;               // no more will come
+    std::atomic<bool> cancelled{false};
+};
+
 void Speaker::stop() {
-    cancelled_->store(true);
+    if (utterance_) {
+        {
+            std::lock_guard l(utterance_->m);
+            utterance_->cancelled = true;
+        }
+        utterance_->cv.notify_all();
+        utterance_.reset();
+    }
     speaking_->store(false);
     if (stop_) stop_();
 }
 
-void Speaker::say(const Url& server, const std::string& answer, Problem problem, Done done) {
+void Speaker::start(const Url& server, Problem problem, Done done) {
     stop();
-    std::vector<std::string> parts = speechParts(speakable(answer));
-    if (parts.empty() || !play_) {
-        if (done) done();
-        return;
-    }
-    auto cancelled = std::make_shared<std::atomic<bool>>(false);
-    cancelled_ = cancelled;
+    auto u = std::make_shared<Utterance>();
+    utterance_ = u;
+    stream_ = SpeechStream();
     const uint64_t turn = ++*turn_;
     speaking_->store(true);
-    std::thread([server, parts = std::move(parts), problem = std::move(problem), done = std::move(done), play = play_,
-                 cancelled, speaking = speaking_, turns = turn_, turn] {
+    std::thread([server, u, problem = std::move(problem), done = std::move(done), play = play_,
+                 speaking = speaking_, turns = turn_, turn] {
         using Clock = std::chrono::steady_clock;
+        constexpr size_t kPart = 240;
         auto ends = Clock::now();   // when what's playing ends
         const auto waitUntil = [&](Clock::time_point t) {
-            while (!*cancelled && Clock::now() < t)
+            while (!u->cancelled && Clock::now() < t)
                 std::this_thread::sleep_for(std::min<Clock::duration>(t - Clock::now(), std::chrono::milliseconds(50)));
         };
-        for (const std::string& part : parts) {
-            if (*cancelled) break;
+        for (bool first = true;; first = false) {
+            std::string part;
+            {
+                std::unique_lock l(u->m);
+                u->cv.wait(l, [&] { return u->cancelled || u->finished || !u->sentences.empty(); });
+                if (u->cancelled || u->sentences.empty()) break;   // stopped, or all said
+                part = std::move(u->sentences.front());
+                u->sentences.pop_front();
+                // After the first sentence, what's ready goes together.
+                while (!first && !u->sentences.empty() && part.size() + 1 + u->sentences.front().size() <= kPart) {
+                    part += " " + u->sentences.front();
+                    u->sentences.pop_front();
+                }
+            }
             Json body = Json::object();
             body.set("text", part);
-            const HttpResult r = postJson(server, "/speak", {"Content-Type: application/json"}, body.dump(), *cancelled);
-            if (*cancelled) break;
+            const HttpResult r = postJson(server, "/speak", {"Content-Type: application/json"}, body.dump(), u->cancelled);
+            if (u->cancelled) break;
             if (r.status != 200) {
                 if (problem)
                     problem(r.status == 0 ? "Couldn't read the answer aloud: the voice helper isn't answering ("
@@ -238,14 +316,48 @@ void Speaker::say(const Url& server, const std::string& answer, Problem problem,
             if (samples.empty()) continue;
             const auto length = std::chrono::microseconds(static_cast<int64_t>(samples.size() / 2) * 1000000 / kRate);
             waitUntil(ends);                  // the part before has been said
-            if (*cancelled) break;
-            play(std::move(samples), [cancelled] { return !cancelled->load(); });
+            if (u->cancelled) break;
+            play(std::move(samples), [u] { return !u->cancelled.load(); });
             ends = Clock::now() + length;
         }
         waitUntil(ends);
         if (turns->load() == turn) speaking->store(false);
         if (done) done();
     }).detach();
+}
+
+bool Speaker::started() const {
+    if (!utterance_) return false;
+    std::lock_guard l(utterance_->m);
+    return !utterance_->finished;
+}
+
+void Speaker::add(const std::string& words) {
+    if (!started()) return;
+    std::vector<std::string> ready = stream_.add(words);
+    if (ready.empty()) return;
+    {
+        std::lock_guard l(utterance_->m);
+        for (std::string& s : ready) utterance_->sentences.push_back(std::move(s));
+    }
+    utterance_->cv.notify_all();
+}
+
+void Speaker::finish() {
+    if (!started()) return;
+    std::vector<std::string> rest = stream_.end();
+    {
+        std::lock_guard l(utterance_->m);
+        for (std::string& s : rest) utterance_->sentences.push_back(std::move(s));
+        utterance_->finished = true;
+    }
+    utterance_->cv.notify_all();
+}
+
+void Speaker::say(const Url& server, const std::string& answer, Problem problem, Done done) {
+    start(server, std::move(problem), std::move(done));
+    add(answer);
+    finish();
 }
 
 }  // namespace assistant

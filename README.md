@@ -103,8 +103,10 @@ installed (`-Dvoice=disabled` leaves it out).
 In **Settings**, **Read aloud** says when it reads its answers out: **Off** (as it
 starts), **When I ask by voice** (you pressed Speak, or Super+H), or **Always**.
 It says the words, not the formatting: no code, web addresses or list marks. It
-starts with the first sentence about a second after the answer, and makes the
-rest while that plays. **Stop** or **Esc** stops it; asking something new, or
+reads the answer as it's written: each sentence once it's complete, the first about
+a second after it's there, the next made while one plays (a code block waits for its
+end and is skipped). What it says before using a tool ("Let me check the weather")
+is read too. **Stop** or **Esc** stops it; asking something new, or
 pressing Speak, does too, so the microphone doesn't hear it.
 
 The voice is made on this computer by [Piper](https://github.com/OHF-Voice/piper1-gpl),
@@ -133,7 +135,9 @@ with its own licence, apart from Piper's: see its `MODEL_CARD` next to it on
 Hugging Face. LJ Speech (English) is from public-domain recordings; KSS (Korean)
 is CC BY-NC-SA 4.0, for non-commercial use. The helper keeps each voice loaded
 (about 115 MB of memory for the English one, 160 MB for the Korean one); a
-sentence then takes about a second. An answer with Hangul in it is said in the
+sentence then takes about a second. With the model on this PC writing at the same
+time, the model wrote about 10% slower while Piper spoke non-stop (11.5 against 10.4
+tokens a second on this machine): still several times faster than speech. An answer with Hangul in it is said in the
 Korean voice, English words in it too.
 
 ## Build
