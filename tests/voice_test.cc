@@ -1,11 +1,15 @@
 // Turns a recording into text the way the Speak button does, without the
 // microphone:   voice_test MODEL_DIR SPEECH.wav "words expected"
 // The WAV must be 16 kHz mono 16-bit. Also checks that silence and a too-short
-// sound are reported, not turned into made-up words.
+// sound are reported, not turned into made-up words, and records the way the
+// Speak button does, from a socket like the desktop's (OpenInput): the WAV in
+// stereo, sent in odd-sized pieces; it stops by itself after the speech, and
+// says so when the socket is closed early (the headset went).
 #include "../src/voice.h"
 
 #include <fcntl.h>
 #include <sys/capsicum.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -20,6 +24,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using assistant::Voice;
@@ -39,6 +44,56 @@ static Result run(Voice& v, std::vector<float> pcm) {
     });
     std::unique_lock l(m);
     cv.wait(l, [&] { return done; });
+    return r;
+}
+
+// Records from a socket fed `samples` (16-bit, `channels` interleaved), then holds
+// it open (or closes it, if `close_after`) until recording has stopped by itself.
+static Result record(Voice& v, std::vector<int16_t> samples, int channels, bool close_after, bool& by_itself) {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return {{}, "socketpair"};
+    std::mutex m;
+    std::condition_variable cv;
+    bool stopped = false;
+    std::thread feeder([&, fd = sv[1]] {
+        const auto* p = reinterpret_cast<const uint8_t*>(samples.data());
+        const size_t total = samples.size() * sizeof(int16_t);
+        for (size_t at = 0; at < total;) {   // 1001 bytes at a time: samples split across reads
+            const ssize_t n = ::send(fd, p + at, std::min<size_t>(1001, total - at), MSG_NOSIGNAL);
+            if (n <= 0) break;
+            at += static_cast<size_t>(n);
+        }
+        if (close_after) { ::close(fd); return; }
+        std::unique_lock l(m);
+        cv.wait_for(l, std::chrono::seconds(40), [&] { return stopped; });
+        ::close(fd);
+    });
+    by_itself = false;
+    const bool started = v.start(sv[0], 16000, channels, [&] {
+        std::lock_guard l(m);
+        by_itself = stopped = true;
+        cv.notify_all();
+    });
+    if (!started) { feeder.join(); return {{}, "didn't start"}; }
+    {
+        std::unique_lock l(m);
+        cv.wait_for(l, std::chrono::seconds(40), [&] { return stopped; });
+    }
+    Result r;
+    bool done = false;
+    v.stopAndTranscribe([&](std::string text, std::string error) {
+        std::lock_guard l(m);
+        r = {std::move(text), std::move(error)};
+        done = true;
+        cv.notify_all();
+    });
+    {
+        std::unique_lock l(m);
+        stopped = true;
+        cv.notify_all();
+        cv.wait(l, [&] { return done; });
+    }
+    feeder.join();
     return r;
 }
 
@@ -83,6 +138,28 @@ int main(int argc, char** argv) {
     if (!silence.text.empty() || silence.error.empty()) { std::fprintf(stderr, "FAIL: silence gave \"%s\"\n", silence.text.c_str()); ++failed; }
     Result blip = run(v, std::vector<float>(16000 / 4, 0.2f));
     if (!blip.text.empty() || blip.error.empty()) { std::fprintf(stderr, "FAIL: a blip gave \"%s\"\n", blip.text.c_str()); ++failed; }
+
+    // Through a socket, as from the desktop: the speech in stereo, then quiet.
+    std::vector<int16_t> stereo;
+    for (float f : pcm) { const auto x = static_cast<int16_t>(f * 32767.0f); stereo.push_back(x); stereo.push_back(x); }
+    stereo.resize(stereo.size() + 16000 * 2 * 3, 0);
+    bool by_itself = false;
+    Result socket = record(v, stereo, 2, false, by_itself);
+    std::printf("from a socket: \"%s\"%s%s\n", socket.text.c_str(), socket.error.empty() ? "" : " error: ", socket.error.c_str());
+    if (!by_itself) { std::fprintf(stderr, "FAIL: it didn't stop by itself after the speech\n"); ++failed; }
+    if (lower(socket.text).find(lower(argv[3])) == std::string::npos) { std::fprintf(stderr, "FAIL: from a socket, the words are missing\n"); ++failed; }
+
+    // The desktop closes it early (the headset went): it stops, and says so.
+    Result cut = record(v, std::vector<int16_t>(1600, 100), 1, true, by_itself);
+    if (!by_itself || cut.error.find("microphone stopped") == std::string::npos) {
+        std::fprintf(stderr, "FAIL: closed early gave \"%s\" / \"%s\"\n", cut.text.c_str(), cut.error.c_str());
+        ++failed;
+    }
+    // What it can't record from is refused, and closed.
+    int sv[2];
+    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    if (v.start(sv[0], 16000, 3, nullptr) || ::fcntl(sv[0], F_GETFD) != -1) { std::fprintf(stderr, "FAIL: 3 channels taken, or left open\n"); ++failed; }
+    ::close(sv[1]);
 
     std::printf(failed ? "voice: %d failed\n" : "voice: all passed\n", failed);
     return failed ? 1 : 0;

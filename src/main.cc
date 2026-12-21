@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 #include <ctime>
 #include <functional>
 #include <memory>
@@ -130,6 +131,50 @@ static void answerAsk(bool yes) {
     g_asking.answer = yes;
     g_asking.cv.notify_all();
 }
+
+// A listen is over (heard, or it couldn't listen): earbuds whose button began it
+// stop showing it (+BVRA: 0). After any other listen it does nothing.
+static void listenEnded() {
+    if (g_xbus) g_xbus->Call("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::VoiceRecognitionOff), {},
+                             [](const XBusMessage&) {});
+}
+
+#ifdef ASSISTANT_VOICE
+// Why the desktop didn't give the microphone (AudioInputReply::status_).
+static std::string microphoneProblem(uint32_t status) {
+    switch (static_cast<AudioInputStatus>(status)) {
+    case AudioInputStatus::Blocked:  return "The microphone is blocked (Privacy, in Settings).";
+    case AudioInputStatus::Denied:   return "The Assistant isn't allowed to use the microphone (Privacy, in Settings).";
+    case AudioInputStatus::NoDevice: return "There's no microphone to listen with.";
+    case AudioInputStatus::Failed:   return "The microphone couldn't be opened.";
+    case AudioInputStatus::Ok:       break;
+    }
+    return "The desktop didn't give the microphone (is it up to date?).";
+}
+
+// Asks the desktop for the microphone (the input in use: a headset's while one is
+// connected): 16 kHz mono, or what it gives. On the UI thread, `got(fd, reply)`:
+// fd is -1 when it wasn't given, and reply.status_ says why.
+static void openMicrophone(std::function<void(int, AudioInputReply)> got) {
+    if (!g_xbus) { got(-1, AudioInputReply{4}); return; }
+    AudioInputRequest req{};
+    req.sample_rate_ = Voice::kSampleRate;
+    req.channels_ = 1;
+    g_xbus->Call("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::OpenInput),
+                 {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
+                 [got = std::move(got)](const XBusMessage& m) {
+        AudioInputReply r{};
+        std::memcpy(&r, m.payload_, sizeof(r));
+        int fd = g_xbus ? g_xbus->takeIncomingFd().release() : -1;
+        if (r.status_ != static_cast<uint32_t>(AudioInputStatus::Ok) || fd < 0) {
+            if (fd >= 0) ::close(fd);
+            if (r.status_ == static_cast<uint32_t>(AudioInputStatus::Ok)) r.status_ = 99;   // (an older desktop)
+            fd = -1;
+        }
+        XApplication::post([got, fd, r] { got(fd, r); });
+    });
+}
+#endif
 
 int main(int argc, char* argv[]) {
     bool listen_at_start = false;
@@ -345,6 +390,7 @@ int main(int argc, char* argv[]) {
     auto finish_ptr = std::make_shared<std::function<void()>>();
     *finish_ptr = [input, status, speak_label, send] {
         speak_label->setText("Speak");
+        listenEnded();
         status->setText("Turning speech into text…");
         voice.stopAndTranscribe([input, status, send](std::string text, std::string error) {
             XApplication::post([input, status, send, text = std::move(text), error = std::move(error)] {
@@ -358,9 +404,9 @@ int main(int argc, char* argv[]) {
     };
     g_listen = [status, speak_label, finish_ptr] {
         if (voice.recording()) { (*finish_ptr)(); return; }
-        if (convo.busy()) return;
+        if (convo.busy()) { listenEnded(); return; }
         g_speaker.stop();   // not while it's talking: the microphone would hear it
-        if (!voice.available()) { status->setText(voice.unavailableReason()); return; }
+        if (!voice.available()) { status->setText(voice.unavailableReason()); listenEnded(); return; }
         // The desktop's microphone switch wins: don't listen while it's off.
         if (!g_xbus) return;
         g_xbus->Call("com.freebsdx.MicMute", static_cast<uint32_t>(MicMuteOpcode::GetState), {},
@@ -369,7 +415,7 @@ int main(int argc, char* argv[]) {
                 std::memcpy(&st, r.payload_, sizeof(st));
                 const bool muted = st.muted_ != 0;
                 XApplication::post([muted, status, speak_label, finish_ptr] {
-                    if (muted) { status->setText("The microphone is muted (Quick Settings)."); return; }
+                    if (muted) { status->setText("The microphone is muted (Quick Settings)."); listenEnded(); return; }
                     // When they stop talking (or at the limit) it stops by itself:
                     // carry on as if Done was pressed.
                     const auto stopped = [speak_label, finish_ptr] {
@@ -378,16 +424,28 @@ int main(int argc, char* argv[]) {
                         });
                     };
                     voice.setLanguage(Translator::global().language());   // the desktop's: quicker than guessing
-                    if (!voice.start(stopped)) { status->setText("Couldn't start listening."); return; }
-                    speak_label->setText("Done");
-                    status->setText("Listening… it stops when you pause (or press Done).");
+                    openMicrophone([status, speak_label, stopped](int fd, AudioInputReply r) {
+                        if (fd < 0) { status->setText(microphoneProblem(r.status_)); listenEnded(); return; }
+                        if (!voice.start(fd, static_cast<int>(r.sample_rate_), static_cast<int>(r.channels_), stopped)) {
+                            status->setText("Couldn't start listening.");
+                            listenEnded();
+                            return;
+                        }
+                        speak_label->setText("Done");
+                        const std::string name(r.name_, strnlen(r.name_, sizeof(r.name_)));
+                        status->setText(name.empty() ? "Listening… it stops when you pause (or press Done)."
+                                                     : "Listening (" + name + ")… it stops when you pause (or press Done).");
+                    });
                 });
             });
     };
     speak_btn->setOnPressed([] { g_listen(); });
 #else
     // Built without voice: Super+H still opens it, and it says why it can't listen.
-    g_listen = [status] { status->setText("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README)."); };
+    g_listen = [status] {
+        status->setText("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README).");
+        listenEnded();
+    };
 #endif
 
     auto input_row = std::make_shared<FlexRow>();

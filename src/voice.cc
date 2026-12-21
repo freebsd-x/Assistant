@@ -5,9 +5,6 @@
 
 #include <fcntl.h>
 #include <poll.h>
-#include <sys/capsicum.h>
-#include <sys/ioctl.h>
-#include <sys/soundcard.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -34,15 +31,17 @@ constexpr const char* kModelNames[] = {
 
 struct State {
     std::mutex m;
-    int  mic = -1;            // /dev/dsp, read-only
+    int  mic = -1;            // from the desktop, while recording (the recorder closes it)
     int  model_dir = -1;
-    int  rate = Voice::kSampleRate;   // what the device actually gave us
+    int  rate = Voice::kSampleRate;   // what the desktop gives
+    int  channels = 1;
     int  threads = 4;
     std::string model_file;
 
     std::atomic<bool> recording{false};
     std::atomic<bool> stop{false};
     std::atomic<bool> nobody_spoke{false};   // it stopped by itself, hearing no one
+    std::atomic<bool> cut_off{false};        // the desktop closed the microphone
     std::thread recorder;
     std::vector<int16_t> heard;   // at `rate`, guarded by m
 
@@ -118,6 +117,9 @@ std::vector<float> toWhisper(const std::vector<int16_t>& in, int rate) {
 void recordLoop(std::function<void()> stopped) {
     State& s = state();
     const size_t max_samples = static_cast<size_t>(s.rate) * Voice::kMaxSeconds;
+    const size_t frame = static_cast<size_t>(s.channels) * sizeof(int16_t);
+    uint8_t raw[4096];
+    size_t have = 0;      // bytes in raw (a socket can split a sample)
     int16_t buf[2048];
     bool by_itself = false;
     Endpoint endpoint(s.rate);
@@ -126,10 +128,26 @@ void recordLoop(std::function<void()> stopped) {
         const int rc = ::poll(&p, 1, 100);
         if (rc < 0 && errno != EINTR) break;
         if (rc <= 0) continue;
-        const ssize_t n = ::read(s.mic, buf, sizeof(buf));
+        const ssize_t n = ::read(s.mic, raw + have, sizeof(raw) - have);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (n <= 0) break;
-        const size_t got = static_cast<size_t>(n) / sizeof(int16_t);
+        if (n <= 0) {   // the desktop closed it: the headset went, or the microphone was blocked
+            s.cut_off = true;
+            by_itself = true;
+            break;
+        }
+        have += static_cast<size_t>(n);
+        const size_t got = have / frame;
+        for (size_t i = 0; i < got; ++i) {   // (both channels, when it's stereo)
+            int sum = 0;
+            for (int c = 0; c < s.channels; ++c) {
+                int16_t v;
+                std::memcpy(&v, raw + i * frame + static_cast<size_t>(c) * sizeof(int16_t), sizeof(v));
+                sum += v;
+            }
+            buf[i] = static_cast<int16_t>(sum / s.channels);
+        }
+        have -= got * frame;
+        std::memmove(raw, raw + got * frame, have);
         std::lock_guard l(s.m);
         s.heard.insert(s.heard.end(), buf, buf + got);
         if (s.heard.size() >= max_samples) { by_itself = true; break; }   // long enough: stop listening
@@ -141,7 +159,8 @@ void recordLoop(std::function<void()> stopped) {
             break;
         }
     }
-    (void)::ioctl(s.mic, SNDCTL_DSP_HALT_INPUT, nullptr);   // the device stops capturing
+    ::close(s.mic);   // the desktop stops recording
+    s.mic = -1;
     s.recording = false;
     if (by_itself && stopped) stopped();
 }
@@ -176,26 +195,6 @@ void Voice::prepare(int model_dir) {
         return;
     }
     model_name_ = s.model_file;
-
-    // Opening the device doesn't start capturing: that begins with the first read.
-    s.mic = ::open("/dev/dsp", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (s.mic < 0) {
-        reason_ = std::string("The microphone couldn't be opened: ") + std::strerror(errno);
-        return;
-    }
-    int fmt = AFMT_S16_LE, channels = 1, rate = kSampleRate;
-    if (::ioctl(s.mic, SNDCTL_DSP_SETFMT, &fmt) != 0 || fmt != AFMT_S16_LE ||
-        ::ioctl(s.mic, SNDCTL_DSP_CHANNELS, &channels) != 0 || channels != 1 ||
-        ::ioctl(s.mic, SNDCTL_DSP_SPEED, &rate) != 0 || rate < 8000) {
-        reason_ = "The microphone doesn't record in a format voice input can use.";
-        ::close(s.mic);
-        s.mic = -1;
-        return;
-    }
-    s.rate = rate;
-    cap_rights_t rights;
-    cap_rights_init(&rights, CAP_READ, CAP_IOCTL, CAP_EVENT, CAP_FCNTL, CAP_FSTAT);
-    (void)cap_rights_limit(s.mic, &rights);
     available_ = true;
     reason_.clear();
     (void)preload();
@@ -226,16 +225,24 @@ void Voice::setLanguage(const std::string& code) {
 
 bool Voice::recording() const { return state().recording.load(); }
 
-bool Voice::start(std::function<void()> stopped) {
+bool Voice::start(int mic, int rate, int channels, std::function<void()> stopped) {
     State& s = state();
-    if (!available_ || s.recording.load()) return false;
+    if (!available_ || s.recording.load() || mic < 0 || rate < 8000 || rate > 48000 ||
+        channels < 1 || channels > 2) {
+        if (mic >= 0) ::close(mic);
+        return false;
+    }
     joinRecorder();   // a finished one
+    s.mic = mic;
+    s.rate = rate;
+    s.channels = channels;
     {
         std::lock_guard l(s.m);
         s.heard.clear();
     }
     s.stop = false;
     s.nobody_spoke = false;
+    s.cut_off = false;
     s.recording = true;
     s.recorder = std::thread(recordLoop, std::move(stopped));
     return true;
@@ -257,6 +264,11 @@ void Voice::stopAndTranscribe(std::function<void(std::string, std::string)> done
     }
     // (In a noisy room the recording isn't silent, and whisper would make up words.)
     if (s.nobody_spoke.exchange(false)) { done({}, "Didn't hear anyone speak: is the microphone on?"); return; }
+    // Cut off before anything much was said: say why, not "too short".
+    if (s.cut_off.exchange(false) && heard.size() < static_cast<size_t>(s.rate) / 2) {
+        done({}, "The microphone stopped: the headset may have disconnected, or it was blocked (Privacy).");
+        return;
+    }
     transcribe(toWhisper(heard, s.rate), std::move(done));
 }
 

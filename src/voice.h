@@ -2,11 +2,12 @@
 // Voice input: record from the microphone, then turn speech into text on this
 // computer with whisper.cpp. Nothing leaves the machine until the text is sent.
 //
-// The app is sandboxed, so everything that touches the filesystem or a device
-// happens in prepare(), before the sandbox starts: the microphone is opened
-// (and limited to reading), and the speech model is loaded, on the graphics
-// chip when there is one: the sandbox can't open it later, and on the processor
-// a sentence takes ten times as long.
+// The microphone comes from the desktop (com.freebsdx.Audio OpenInput): a socket
+// of 16-bit samples from the input in use, the built-in one or a headset's, which
+// start() is handed for each time it listens. The app is sandboxed, so the speech
+// model is loaded in prepare(), before the sandbox starts, on the graphics chip
+// when there is one: the sandbox can't open it later, and on the processor a
+// sentence takes ten times as long.
 
 #include <cstdint>
 #include <functional>
@@ -21,7 +22,7 @@ public:
     // ggml-*.bin whisper model (see modelNames()). Safe to call once.
     void prepare(int model_dir);
     // Before the sandbox: loads the model now, on the GPU if there is one (prepare
-    // does, once the microphone is ready). True if it's loaded.
+    // does). True if it's loaded.
     bool preload();
     // The language spoken, as a two-letter code ("ko", "en"): the desktop's.
     // Unknown to whisper or empty: it works it out from the speech (slower).
@@ -34,11 +35,14 @@ public:
 
     [[nodiscard]] bool recording() const;
 
-    // Starts recording on a worker thread. False if it couldn't start. It stops
-    // by itself once the speaker has gone quiet after speaking, when nobody
-    // speaks at all (see Endpoint), or at kMaxSeconds, and then calls `stopped`
-    // (on that thread).
-    bool start(std::function<void()> stopped);
+    // Starts recording from `mic` (16-bit little-endian samples, `channels`
+    // interleaved, at `rate`; it's closed when recording ends) on a worker thread.
+    // False if it couldn't start (then `mic` is closed too). It stops by itself
+    // once the speaker has gone quiet after speaking, when nobody speaks at all
+    // (see Endpoint), at kMaxSeconds, or when the desktop closes `mic` (the
+    // headset went, or the microphone was blocked), and then calls `stopped` (on
+    // that thread).
+    bool start(int mic, int rate, int channels, std::function<void()> stopped);
     // Stops recording and turns what was heard into text on a worker thread;
     // `done(text, error)` runs on that thread: post it to the UI yourself.
     void stopAndTranscribe(std::function<void(std::string text, std::string error)> done);

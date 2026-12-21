@@ -94,8 +94,11 @@ whisper.cpp-download-ggml-model.sh base ~/.freebsdx-assistant   # 142 MB
 `base` is a good start. `small` (466 MB) hears Korean noticeably better but
 takes longer; `tiny` (75 MB) is quickest. The app uses the best one it finds
 (small, base, tiny, then the English-only `.en` ones). Restart the Assistant
-after adding one. It respects the desktop's microphone switch: while the mic is
-muted it won't listen. The app is built with voice only when whisper.cpp is
+after adding one. It listens through the desktop, which gives it the input in
+use: a connected headset's microphone (earbuds), otherwise the built-in one. The
+desktop asks once whether the Assistant may use the microphone, and it respects
+the microphone switch and Privacy: while the mic is muted or blocked it won't
+listen. A headset's voice button opens it listening, as Super+H does. The app is built with voice only when whisper.cpp is
 installed (`-Dvoice=disabled` leaves it out).
 
 ## Answers read aloud
@@ -169,7 +172,7 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 | `src/chat.cc` | the conversation, and the two ways of speaking to servers: Claude's Messages API and the chat-completions API |
 | `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
 | `src/tools.cc` | what the AI may do here: time, weather, notes, calendar, apps, volume |
-| `src/voice.cc` | microphone and whisper.cpp |
+| `src/voice.cc` | recording (from the desktop's microphone) and whisper.cpp |
 | `src/endpoint.h` | when listening stops by itself: speech, then a pause |
 | `src/store.cc` | the private folder |
 
