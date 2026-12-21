@@ -41,8 +41,9 @@ public:
     // once the speaker has gone quiet after speaking, when nobody speaks at all
     // (see Endpoint), at kMaxSeconds, or when the desktop closes `mic` (the
     // headset went, or the microphone was blocked), and then calls `stopped` (on
-    // that thread).
-    bool start(int mic, int rate, int channels, std::function<void()> stopped);
+    // that thread). `wait_for_speech`: seconds to wait for someone to start
+    // speaking (0: Endpoint's usual).
+    bool start(int mic, int rate, int channels, std::function<void()> stopped, double wait_for_speech = 0);
     // Stops recording and turns what was heard into text on a worker thread;
     // `done(text, error)` runs on that thread: post it to the UI yourself.
     void stopAndTranscribe(std::function<void(std::string text, std::string error)> done);
@@ -60,6 +61,9 @@ private:
     std::string reason_ = "Voice isn't set up.";
     std::string model_name_;
 };
+
+// stopAndTranscribe's error when nobody spoke at all.
+inline constexpr const char* kHeardNobody = "Didn't hear anyone speak: is the microphone on?";
 
 // The model files looked for, best first.
 const char* const* modelNames();

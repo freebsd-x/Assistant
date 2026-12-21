@@ -55,6 +55,10 @@ private:
 // The helper's answer (44.1 kHz, 16-bit little-endian, stereo) as samples.
 std::vector<int16_t> samplesFrom(const std::string& body);
 
+// The sound before it listens for more after an answer (44.1 kHz stereo): two
+// short soft notes going up, about a quarter of a second.
+std::vector<int16_t> listenCue();
+
 // "http://127.0.0.1:5124/v1": where the voice helper is, unless the settings say.
 const char* defaultVoiceServer();
 

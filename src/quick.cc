@@ -331,6 +331,24 @@ std::optional<QuickCommand> quickCommand(const std::string& question) {
     return std::nullopt;
 }
 
+bool endsConversation(const std::string& said) {
+    const std::string s = normal(said);
+    if (s.empty() || s.size() > 60) return false;
+    static const regex en(
+        "^(?:(?:no|nope|ok|okay|great|good|alright|all right|cool|perfect|yes|yeah)(?:,? ))*"
+        "(?:that's all|that is all|that's it|that'll be all|that's everything|thanks|thank you|thanks a lot|"
+        "thank you very much|thank you so much|nothing|nothing else|never mind|nevermind|stop|stop listening|"
+        "goodbye|good bye|bye|bye bye|i'm done|i'm good|i'm fine|we're done|all done|done|ok|okay|got it)"
+        "(?:,? (?:thanks|thank you|bye))?$");
+    static const regex ko(
+        "^(?:(?:아니|아니요|아뇨|응|네|예|좋아|오케이)(?:,? ))*"
+        "(?:이제 )?(?:됐어|됐어요|됐다|됐습니다|그만|그만해|그만해요|그만해 ?줘|고마워|고마워요|고맙습니다|"
+        "감사해요|감사합니다|괜찮아|괜찮아요|없어|없어요|없습니다|끝|끝내|끝내 ?줘|끝났어|알았어|알았어요|알겠어|"
+        "알겠어요|알겠습니다)"
+        "(?:,? (?:고마워|고마워요|감사합니다))?$");
+    return std::regex_match(s, en) || std::regex_match(s, ko);
+}
+
 ToolOutput runQuick(const QuickCommand& q) {
     if (q.tool == "set_volume" && q.volume_by) {
         const ToolOutput now = runTool("get_volume", Json::object());

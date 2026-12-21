@@ -46,8 +46,8 @@ struct Sound {
 
 // Fed as the microphone gives it (2048 bytes at a time): when it stopped, in seconds.
 struct Outcome { Endpoint::Heard heard; double at; };
-Outcome listen(const Sound& in, int rate = kRate) {
-    Endpoint e(rate);
+Outcome listen(const Sound& in, int rate = kRate, double wait = Endpoint::kWaitForSpeech) {
+    Endpoint e(rate, wait);
     for (size_t i = 0; i < in.s.size(); i += 1024) {
         const size_t n = std::min<size_t>(1024, in.s.size() - i);
         if (e.feed(in.s.data() + i, n) != Endpoint::Heard::Listening)
@@ -81,6 +81,10 @@ int main() {
     // Nobody speaks: gives up after 8 s.
     expect("nobody speaks", listen(Sound(0.002).quiet(12)), Endpoint::Heard::Nothing, 7.8, 8.3);
     expect("nobody speaks, noisy room", listen(Sound(0.03).quiet(12)), Endpoint::Heard::Nothing, 7.8, 8.3);
+    // Listening for more after an answer waits less (5 s), and still hears a reply.
+    expect("a follow-up nobody answers", listen(Sound(0.002).quiet(12), kRate, 5.0), Endpoint::Heard::Nothing, 4.8, 5.3);
+    expect("a follow-up answered after 2 s", listen(Sound(0.002).quiet(2).words(3).quiet(5), kRate, 5.0),
+           Endpoint::Heard::Finished, 3.5 + 1.0, 3.5 + 1.5);
     // A click isn't speech: still waiting for some.
     expect("one click, then nothing", listen(Sound(0.002).quiet(1).speak(0.06, 0.5).quiet(11)),
            Endpoint::Heard::Nothing, 7.8, 8.3);

@@ -64,6 +64,7 @@ struct Settings {
     std::string server = "anthropic";                       // a preset id
     std::string name;                                       // what the person calls it ("" : the server's own)
     std::string speak = "off";                              // answers read aloud: "off", "voice" (asked by voice), "always"
+    bool follow_up = true;                                  // after a spoken answer to a spoken question, listen for more
     std::string voice_server;                               // the voice helper ("": defaultVoiceServer())
     std::vector<std::pair<std::string, ServerSettings>> by_server;
 

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -238,6 +239,23 @@ std::vector<int16_t> samplesFrom(const std::string& body) {
     for (size_t i = 0; i < out.size(); ++i) {
         const auto lo = static_cast<uint8_t>(body[2 * i]), hi = static_cast<uint8_t>(body[2 * i + 1]);
         out[i] = static_cast<int16_t>(static_cast<uint16_t>(lo | (hi << 8)));
+    }
+    return out;
+}
+
+std::vector<int16_t> listenCue() {
+    std::vector<int16_t> out;
+    const double notes[] = {660.0, 880.0};   // E5, A5
+    const int each = kRate * 11 / 100;      // 110 ms a note
+    for (double f : notes) {
+        for (int i = 0; i < each; ++i) {
+            const double t = static_cast<double>(i) / kRate;
+            // Soft at both ends (no click), a quarter of full loudness.
+            const double env = std::sin(M_PI * static_cast<double>(i) / each);
+            const auto v = static_cast<int16_t>(0.25 * 32767.0 * env * std::sin(2.0 * M_PI * f * t));
+            out.push_back(v);
+            out.push_back(v);
+        }
     }
     return out;
 }

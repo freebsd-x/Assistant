@@ -13,6 +13,7 @@
 #include "store.h"
 #include "tools.h"
 #ifdef ASSISTANT_VOICE
+#include "quick.h"
 #include "voice.h"
 #endif
 
@@ -33,6 +34,7 @@
 #include <unistd.h>
 #include <ctime>
 #include <functional>
+#include <thread>
 #include <memory>
 #include <string>
 
@@ -96,8 +98,22 @@ std::string shortModel(const ServerConfig& c) {
 
 // Listening, as the Speak button does; while it listens, done talking. Set when
 // the window is built; Super+H reaches it as "listen" (--open listen, or the
-// desktop asking the open Assistant).
-static std::function<void()> g_listen;
+// desktop asking the open Assistant). `more`: listening for more after an answer
+// (hands-free: it waits less, and "that's all" ends it).
+static std::function<void(bool more)> g_listen;
+
+// Hands-free follow-ups: a spoken question answered aloud is followed by listening
+// for more, once the answer has been said (Settings: Follow-ups).
+static bool g_follow_up = false;        // when what's being said ends, listen for more
+static bool g_listening_more = false;   // this listen is one of those
+static uint64_t g_follow_turn = 0;      // a follow-up on its way is for this turn only
+static std::function<void()> g_listen_more;   // the cue, then listening (set with g_listen)
+constexpr double kFollowUpWait = 5.0;   // seconds for them to start
+constexpr int kFollowUpPause = 700;     // ms after the answer before listening (the cue is in it)
+static void cancelFollowUp() {
+    g_follow_up = false;
+    ++g_follow_turn;
+}
 
 // The header's title: the name the person gave it, else "Assistant" (and the window's).
 static std::shared_ptr<TextWidget> g_title;
@@ -300,7 +316,12 @@ int main(int argc, char* argv[]) {
     send_btn->setColor(kWhite);
 
     // While an answer is being written, Stop is where Send was (and Esc does it too).
-    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] { answerAsk(false); convo.cancel(); g_speaker.stop(); });
+    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] {
+        cancelFollowUp();
+        answerAsk(false);
+        convo.cancel();
+        g_speaker.stop();
+    });
     stop_btn->setPadding(8.0f);
     stop_btn->setVisibility(false);
     stop_btn->setAccessibilityLabel("Stop the answer");
@@ -318,11 +339,14 @@ int main(int argc, char* argv[]) {
             [status, problem](const std::string& what) {
                 XApplication::post([status, problem, what] { *problem = what; status->setText(what); });
             },
-            [status, stop_btn, reading] {
-                XApplication::post([status, stop_btn, reading] {
+            [status, stop_btn, reading, problem] {
+                XApplication::post([status, stop_btn, reading, problem] {
                     if (g_speaker.speaking()) return;   // (saying the next answer already)
                     if (status->text() == reading) status->setText("");
                     if (!convo.busy()) stop_btn->setVisibility(false);
+                    // All said (not stopped, nothing wrong): listen for more.
+                    if (std::exchange(g_follow_up, false) && problem->empty() && !convo.busy() && g_listen_more)
+                        g_listen_more();
                     XApplication::requestFrame();
                 });
             });
@@ -343,6 +367,8 @@ int main(int argc, char* argv[]) {
         // The answer's words go to the speaker as they come (what it says before
         // using a tool, too), when it's to be read aloud.
         const bool aloud = wantsSpoken(settings.speak, by_voice);
+        cancelFollowUp();   // (one coming for the last answer: this question is newer)
+        g_follow_up = aloud && by_voice && settings.follow_up;
         const std::string speaker = convo.config().speaker;
         auto theirs = std::make_shared<bool>(false);        // the words coming are the answer's
         auto problem = std::make_shared<std::string>();     // why it couldn't be read aloud
@@ -394,7 +420,11 @@ int main(int argc, char* argv[]) {
         status->setText("Turning speech into text…");
         voice.stopAndTranscribe([input, status, send](std::string text, std::string error) {
             XApplication::post([input, status, send, text = std::move(text), error = std::move(error)] {
+                const bool more = std::exchange(g_listening_more, false);
+                // Listening for more: nobody said anything, or "that's all": it just ends.
+                if (more && error == kHeardNobody) { status->setText(""); return; }
                 if (!error.empty()) { status->setText(error); return; }
+                if (more && endsConversation(text)) { status->setText("OK."); return; }
                 status->setText("");
                 input->setText(text);
                 g_by_voice = true;
@@ -402,19 +432,21 @@ int main(int argc, char* argv[]) {
             });
         });
     };
-    g_listen = [status, speak_label, finish_ptr] {
+    g_listen = [status, speak_label, finish_ptr](bool more) {
         if (voice.recording()) { (*finish_ptr)(); return; }
+        if (!more) cancelFollowUp();   // asked for: not one on its way as well
+        g_listening_more = more;
         if (convo.busy()) { listenEnded(); return; }
         g_speaker.stop();   // not while it's talking: the microphone would hear it
         if (!voice.available()) { status->setText(voice.unavailableReason()); listenEnded(); return; }
         // The desktop's microphone switch wins: don't listen while it's off.
         if (!g_xbus) return;
         g_xbus->Call("com.freebsdx.MicMute", static_cast<uint32_t>(MicMuteOpcode::GetState), {},
-            [status, speak_label, finish_ptr](const XBusMessage& r) {
+            [status, speak_label, finish_ptr, more](const XBusMessage& r) {
                 MicMuteState st{};
                 std::memcpy(&st, r.payload_, sizeof(st));
                 const bool muted = st.muted_ != 0;
-                XApplication::post([muted, status, speak_label, finish_ptr] {
+                XApplication::post([muted, status, speak_label, finish_ptr, more] {
                     if (muted) { status->setText("The microphone is muted (Quick Settings)."); listenEnded(); return; }
                     // When they stop talking (or at the limit) it stops by itself:
                     // carry on as if Done was pressed.
@@ -424,25 +456,41 @@ int main(int argc, char* argv[]) {
                         });
                     };
                     voice.setLanguage(Translator::global().language());   // the desktop's: quicker than guessing
-                    openMicrophone([status, speak_label, stopped](int fd, AudioInputReply r) {
+                    openMicrophone([status, speak_label, stopped, more](int fd, AudioInputReply r) {
                         if (fd < 0) { status->setText(microphoneProblem(r.status_)); listenEnded(); return; }
-                        if (!voice.start(fd, static_cast<int>(r.sample_rate_), static_cast<int>(r.channels_), stopped)) {
+                        // (A follow-up waits less for someone to start: they've just heard the answer.)
+                        if (!voice.start(fd, static_cast<int>(r.sample_rate_), static_cast<int>(r.channels_), stopped,
+                                         more ? kFollowUpWait : 0)) {
                             status->setText("Couldn't start listening.");
                             listenEnded();
                             return;
                         }
                         speak_label->setText("Done");
                         const std::string name(r.name_, strnlen(r.name_, sizeof(r.name_)));
-                        status->setText(name.empty() ? "Listening… it stops when you pause (or press Done)."
-                                                     : "Listening (" + name + ")… it stops when you pause (or press Done).");
+                        const std::string on = name.empty() ? "" : " (" + name + ")";
+                        status->setText(more ? "Listening for more" + on + "… say \u201cthat's all\u201d to finish."
+                                             : "Listening" + on + "… it stops when you pause (or press Done).");
                     });
                 });
             });
     };
-    speak_btn->setOnPressed([] { g_listen(); });
+    speak_btn->setOnPressed([] { g_listen(false); });
+    // The cue, a moment for the answer's last sound to leave the speakers (and
+    // earbuds, which lag), then listening for more. Anything asked meanwhile wins.
+    g_listen_more = [] {
+        const uint64_t turn = ++g_follow_turn;
+        if (g_player) (void)g_player->play(listenCue());
+        std::thread([turn] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kFollowUpPause));
+            XApplication::post([turn] {
+                if (turn != g_follow_turn || convo.busy() || g_speaker.speaking() || voice.recording()) return;
+                g_listen(true);
+            });
+        }).detach();
+    };
 #else
     // Built without voice: Super+H still opens it, and it says why it can't listen.
-    g_listen = [status] {
+    g_listen = [status](bool) {
         status->setText("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README).");
         listenEnded();
     };
@@ -478,6 +526,10 @@ int main(int argc, char* argv[]) {
     auto speak_pick = std::make_shared<DropdownWidget>(
         std::vector<std::string>{"Off", "When I ask by voice", "Always"}, 0);
     speak_pick->setFlexGrow(1.0f);
+    // After a spoken answer to a spoken question: listen for more (hands-free), or not.
+    static auto follow_pick = std::make_shared<DropdownWidget>(
+        std::vector<std::string>{"Listen for more after answering aloud", "Off"}, 0);
+    follow_pick->setFlexGrow(1.0f);
     std::vector<std::string> claude_labels;
     for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(m.label);
     auto claude_pick = std::make_shared<DropdownWidget>(std::move(claude_labels), 0);
@@ -538,6 +590,8 @@ int main(int argc, char* argv[]) {
         settings.name = cleanName(name_input->text());
         const int sp = speak_pick->selected();
         settings.speak = kSpeakIds[sp >= 0 && sp < 3 ? sp : 0];
+        settings.follow_up = follow_pick->selected() != 1;
+        if (!settings.follow_up) cancelFollowUp();
         if (settings.speak == "off") g_speaker.stop();
         const bool saved = saveSettings(settings);
         if (apply_settings(true)) {
@@ -590,6 +644,7 @@ int main(int argc, char* argv[]) {
         settings_panel->clearChildren();
         settings_panel->addChild(row(label("Name"), name_input));
         settings_panel->addChild(row(label("Read aloud"), speak_pick));
+        settings_panel->addChild(row(label("Follow-ups"), follow_pick));
         settings_panel->addChild(row(label("Server"), server_pick));
         settings_panel->addChild(row(label("Address"), url_input));
         settings_panel->addChild(row(label("Model"), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
@@ -710,6 +765,7 @@ int main(int argc, char* argv[]) {
             load_fields(*editing);
             name_input->setText(settings.name);
             speak_pick->setSelected(settings.speak == "always" ? 2 : settings.speak == "voice" ? 1 : 0);
+            follow_pick->setSelected(settings.follow_up ? 0 : 1);
         }
         (*rebuild)();
     });
@@ -811,10 +867,10 @@ int main(int argc, char* argv[]) {
             g_xbus = &xbus;
             // Super+H: listening at once (or, already listening, done talking).
             XApplication::setOnOpen([](const std::string& what) {
-                if (what == "listen" && g_listen) g_listen();
+                if (what == "listen" && g_listen) g_listen(false);
                 else if (what.starts_with("ask:")) answerFromApp(what);   // (Settings' and Clock's answers)
             });
-            if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(); });
+            if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(false); });
             setToolBus(&xbus);
             g_player = std::make_unique<AudioPlayer>(xbus);
             g_speaker.setOutput(
@@ -830,6 +886,7 @@ int main(int argc, char* argv[]) {
             XApplication::setOnShortcut([](const InputMessage& e) {
                 if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1) return false;
                 if (!convo.busy() && !g_speaker.speaking()) return false;
+                cancelFollowUp();
                 answerAsk(false);
                 convo.cancel();
                 g_speaker.stop();

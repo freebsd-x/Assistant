@@ -36,4 +36,9 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
 // What a Look found, for the end of the question the model is sent.
 std::string quickNote(const QuickCommand& q, const ToolOutput& out);
 
+// Said when it listens for more after an answer: that's all ("thanks", "that's
+// it", "됐어", "고마워요")? Then the conversation ends and nothing is asked. A
+// bare "no" or "아니" isn't (it may answer the Assistant's question).
+bool endsConversation(const std::string& said);
+
 }  // namespace assistant

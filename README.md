@@ -98,7 +98,13 @@ after adding one. It listens through the desktop, which gives it the input in
 use: a connected headset's microphone (earbuds), otherwise the built-in one. The
 desktop asks once whether the Assistant may use the microphone, and it respects
 the microphone switch and Privacy: while the mic is muted or blocked it won't
-listen. A headset's voice button opens it listening, as Super+H does. The app is built with voice only when whisper.cpp is
+listen. A headset's voice button opens it listening, as Super+H does.
+
+Hands-free follow-ups: when a spoken question's answer is read aloud (Read aloud:
+"When I ask by voice" or "Always"), it plays a short sound and listens for more,
+so you can carry on without pressing anything ("and tomorrow?"). It stops when
+nobody speaks for 5 seconds, or at "that's all", "thanks", "됐어", "고마워요".
+Settings → Follow-ups turns it off. The app is built with voice only when whisper.cpp is
 installed (`-Dvoice=disabled` leaves it out).
 
 ## Answers read aloud

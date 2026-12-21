@@ -135,7 +135,23 @@ static void answers() {
     CHECK(quickAnswer("블루투스 꺼줘", *quickCommand("블루투스 꺼줘"), {"Settings didn't answer.", true}) == "Settings didn't answer.");
 }
 
+// Listening for more after an answer: what ends the conversation.
+static void endings() {
+    for (const char* said : {"That's all.", "Thanks!", "thank you", "Thank you very much.", "No, thanks.", "no thank you",
+                             "OK, that's it", "Okay.", "never mind", "Stop.", "I'm done", "bye", "Got it, thanks.",
+                             "됐어", "됐어요.", "아니, 괜찮아요", "고마워", "고마워요!", "감사합니다.", "이제 그만", "그만해 줘",
+                             "알겠어요", "응, 고마워", "없어요", "끝"})
+        if (!endsConversation(said)) { std::fprintf(stderr, "%s:%d: not an end: %s\n", __FILE__, __LINE__, said); ++failures; }
+    // More to ask, or an answer to its question: not the end.
+    for (const char* said : {"No", "no.", "아니", "Yes", "네", "And tomorrow?", "thanks, and what about tomorrow",
+                             "No, make it 15 minutes", "Stop the timer", "thank you, set another one", "내일은?",
+                             "아니 15분으로 해줘", "고마워 그리고 알람도 맞춰줘", "Thanks for nothing, try again",
+                             "", "Thanks a lot for the help with the long email I need to write to my manager"})
+        if (endsConversation(said)) { std::fprintf(stderr, "%s:%d: taken as the end: %s\n", __FILE__, __LINE__, said); ++failures; }
+}
+
 int main() {
+    endings();
     timers();
     alarms();
     sound();

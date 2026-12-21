@@ -23,8 +23,9 @@ public:
     static constexpr double kLouderThanRoom = 3.0;   // speech is this many times the background
     static constexpr double kQuietestSpeech = 0.004; // and at least this loud (of full scale; a quiet mic)
 
-    explicit Endpoint(int rate)
-        : frame_(std::max<size_t>(1, static_cast<size_t>(rate * kFrameSeconds))) {}
+    // `wait_for_speech`: how long to wait for someone to start (a follow-up waits less).
+    explicit Endpoint(int rate, double wait_for_speech = kWaitForSpeech)
+        : frame_(std::max<size_t>(1, static_cast<size_t>(rate * kFrameSeconds))), wait_(wait_for_speech) {}
 
     // Feeds 16-bit samples; says whether to keep listening.
     Heard feed(const int16_t* samples, size_t n) {
@@ -60,12 +61,13 @@ private:
         }
         if (spoken_ >= frames(kSpeechAtLeast)) {
             if (quiet_ >= frames(kQuietToStop)) result_ = Heard::Finished;
-        } else if (seen_ >= frames(kWaitForSpeech)) {
+        } else if (seen_ >= frames(wait_)) {
             result_ = Heard::Nothing;
         }
     }
 
     size_t frame_;
+    double wait_;           // seconds to wait for speech to start
     size_t in_frame_ = 0;
     double sum_ = 0;
     size_t seen_ = 0, spoken_ = 0, quiet_ = 0;

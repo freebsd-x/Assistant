@@ -35,6 +35,7 @@ struct State {
     int  model_dir = -1;
     int  rate = Voice::kSampleRate;   // what the desktop gives
     int  channels = 1;
+    double wait_for_speech = Endpoint::kWaitForSpeech;
     int  threads = 4;
     std::string model_file;
 
@@ -122,7 +123,7 @@ void recordLoop(std::function<void()> stopped) {
     size_t have = 0;      // bytes in raw (a socket can split a sample)
     int16_t buf[2048];
     bool by_itself = false;
-    Endpoint endpoint(s.rate);
+    Endpoint endpoint(s.rate, s.wait_for_speech);
     while (!s.stop.load()) {
         pollfd p{s.mic, POLLIN, 0};
         const int rc = ::poll(&p, 1, 100);
@@ -225,7 +226,7 @@ void Voice::setLanguage(const std::string& code) {
 
 bool Voice::recording() const { return state().recording.load(); }
 
-bool Voice::start(int mic, int rate, int channels, std::function<void()> stopped) {
+bool Voice::start(int mic, int rate, int channels, std::function<void()> stopped, double wait_for_speech) {
     State& s = state();
     if (!available_ || s.recording.load() || mic < 0 || rate < 8000 || rate > 48000 ||
         channels < 1 || channels > 2) {
@@ -236,6 +237,7 @@ bool Voice::start(int mic, int rate, int channels, std::function<void()> stopped
     s.mic = mic;
     s.rate = rate;
     s.channels = channels;
+    s.wait_for_speech = wait_for_speech > 0 ? wait_for_speech : Endpoint::kWaitForSpeech;
     {
         std::lock_guard l(s.m);
         s.heard.clear();
@@ -263,7 +265,7 @@ void Voice::stopAndTranscribe(std::function<void(std::string, std::string)> done
         heard.swap(s.heard);
     }
     // (In a noisy room the recording isn't silent, and whisper would make up words.)
-    if (s.nobody_spoke.exchange(false)) { done({}, "Didn't hear anyone speak: is the microphone on?"); return; }
+    if (s.nobody_spoke.exchange(false)) { done({}, kHeardNobody); return; }
     // Cut off before anything much was said: say why, not "too short".
     if (s.cut_off.exchange(false) && heard.size() < static_cast<size_t>(s.rate) / 2) {
         done({}, "The microphone stopped: the headset may have disconnected, or it was blocked (Privacy).");

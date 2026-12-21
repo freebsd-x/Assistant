@@ -3,7 +3,9 @@
 #include "../src/servers.h"
 #include "../src/speech.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 using namespace assistant;
@@ -116,9 +118,27 @@ static void kept() {
     CHECK(back.speak == "voice" && back.voice_server == "http://127.0.0.1:6000/v1");
     Json j;
     CHECK(Json::parse(R"({"speak": "loudly"})", j) && Settings::fromJson(j).speak == "off");
+    // Listening for more after a spoken answer: on unless turned off (and only off is written).
+    CHECK(Settings{}.follow_up && Settings{}.toJson().dump().find("follow_up") == std::string::npos);
+    s.follow_up = false;
+    CHECK(!Settings::fromJson(s.toJson()).follow_up);
+    CHECK(Json::parse(R"({"follow_up": "no"})", j) && Settings::fromJson(j).follow_up);
+}
+
+// The sound before listening for more: short, soft, and starts and ends quiet (no click).
+static void cue() {
+    const auto c = listenCue();
+    CHECK(c.size() % 2 == 0);
+    const double secs = static_cast<double>(c.size() / 2) / 44100.0;
+    CHECK(secs > 0.15 && secs < 0.35);
+    int peak = 0;
+    for (int16_t v : c) peak = std::max(peak, std::abs(static_cast<int>(v)));
+    CHECK(peak > 3000 && peak <= 32767 / 4 + 1);
+    CHECK(std::abs(c.front()) < 50 && std::abs(c.back()) < 300);
 }
 
 int main() {
+    cue();
     words();
     parts();
     streamed();
