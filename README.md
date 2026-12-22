@@ -27,6 +27,32 @@ Allow and Don't Allow. "What alarms do I have?" is answered by Clock without
 asking: the alarms that are on and the timers running, told to the Assistant
 only. Stopping or snoozing what rings stays yours, in Clock.
 
+## Everyday requests, understood here
+
+Timers, alarms, the volume, dark mode, brightness, Bluetooth, the weather and
+the calendar are understood by the Assistant itself, in English and Korean,
+without asking the AI. They are answered at once, offline, and correctly even
+with a small local model. They still ask before changing anything.
+
+The calendar's days are worked out on this computer: "today", "tomorrow",
+"the day after tomorrow", "Friday" (the coming one), "this Friday", "next
+Monday" (next week's), "December 25", "the 30th", "this week", "next week",
+"this weekend"; "오늘", "내일", "모레", "금요일", "이번 주 금요일", "다음 주
+월요일", "12월 25일", "이번 주", "다음 주", "주말". Weeks start on Monday.
+
+- **Asking:** "What's on my calendar tomorrow?", "Am I free next Monday?",
+  "What's on this week?", "내일 일정 알려줘", "이번 주 금요일 일정 있어?". The
+  events are read out with their day and time.
+- **Adding:** "Add dentist Friday at 3", "Schedule lunch with Sam next Monday
+  at noon", "내일 오후 3시에 치과 일정 추가해 줘", "다음 주 월요일에 회의 잡아
+  줘". A bare hour from 1 to 6 is taken as the afternoon and 7 to 11 as the
+  morning, unless the request says otherwise ("9 pm", "오전 10시", "tomorrow
+  morning"). With no hour, the event is all day. You see the date and time
+  before you allow it.
+
+Anything else, or anything more ("add a meeting from 3 to 4", "add milk to my
+shopping list"), goes to the AI.
+
 ## Give it a name
 
 In **Settings**, **Name** is what you call it: "Jarvis", "비서", anything up to
@@ -178,6 +204,7 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 | `src/chat.cc` | the conversation, and the two ways of speaking to servers: Claude's Messages API and the chat-completions API |
 | `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
 | `src/tools.cc` | what the AI may do here: time, weather, notes, calendar, apps, volume |
+| `src/quick.cc` | everyday requests understood without the AI, and their answers |
 | `src/voice.cc` | recording (from the desktop's microphone) and whisper.cpp |
 | `src/endpoint.h` | when listening stops by itself: speech, then a pause |
 | `src/store.cc` | the private folder |

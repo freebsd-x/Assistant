@@ -1,9 +1,14 @@
 #include "quick.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <regex>
+#include <vector>
+
+#include <shared/personal_data.h>
 
 namespace assistant {
 
@@ -12,6 +17,7 @@ namespace {
 // (std::regex reads UTF-8 as bytes: a Korean word is matched as written, and a
 // '?' never follows one directly, only a group.)
 using std::regex;
+namespace personal = fbx::shared::personal;
 using std::smatch;
 
 bool hasHangul(const std::string& s) {
@@ -293,6 +299,355 @@ std::optional<QuickCommand> weather(const std::string& s) {
     return std::nullopt;
 }
 
+// ── The calendar: days and times as said ─────────────────────────────────────
+// "tomorrow", "this Friday", "next Monday", "December 25", "this week"; "내일",
+// "이번 주 금요일", "다음 주 월요일", "12월 25일", "이번 주말". Weeks start on Monday.
+
+constexpr const char* kWeekdayEn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+constexpr const char* kWeekdayKo[] = {"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"};
+constexpr const char* kMonthEn[] = {"January", "February", "March", "April", "May", "June", "July",
+                                    "August", "September", "October", "November", "December"};
+
+int todayOf(std::time_t now) {
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    return personal::dayOf(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+}
+int mondayOf(int day) { return day - (personal::weekdayOf(day) + 6) % 7; }
+
+// "Friday, December 26"; "12월 26일 금요일".
+std::string dateEn(int day) {
+    const auto d = personal::dateOf(day);
+    return std::string(kWeekdayEn[personal::weekdayOf(day)]) + ", " + kMonthEn[d.month - 1] + " " + std::to_string(d.day);
+}
+std::string dateKo(int day) {
+    const auto d = personal::dateOf(day);
+    return std::to_string(d.month) + "월 " + std::to_string(d.day) + "일 " + kWeekdayKo[personal::weekdayOf(day)];
+}
+
+// One space between words, none at the ends.
+void tidy(std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == ' ' && (out.empty() || out.back() == ' ')) continue;
+        out += c;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    s = out;
+}
+
+// The first match of r taken out of s: its groups ("" for one that didn't take part).
+std::optional<std::vector<std::string>> cut(std::string& s, const regex& r) {
+    smatch m;
+    if (!std::regex_search(s, m, r)) return std::nullopt;
+    std::vector<std::string> g;
+    for (size_t i = 0; i < m.size(); ++i) g.push_back(m[i].matched ? m[i].str() : "");
+    s = m.prefix().str() + " " + m.suffix().str();
+    tidy(s);
+    return g;
+}
+
+int weekdayNamed(const std::string& w) {   // "friday", "금" → 5
+    static const char* en[] = {"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"};
+    static const char* ko[] = {"일", "월", "화", "수", "목", "금", "토"};
+    for (int i = 0; i < 7; ++i) if (w == en[i] || w == ko[i]) return i;
+    return -1;
+}
+int monthNamed(const std::string& m) {     // "dec", "december" → 12
+    static const char* en[] = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
+    for (int i = 0; i < 12; ++i) if (m.rfind(en[i], 0) == 0) return i + 1;
+    return 0;
+}
+
+// The days said, and when in the day ("tomorrow morning", "tonight").
+struct Days {
+    int from = 0, to = 0;
+    std::string en, ko;                 // how to say them back
+    enum Part { None, Morning, Noon, Afternoon, Evening, Night } part = None;
+};
+
+Days oneDay(int day, int today, Days::Part part = Days::None) {
+    Days d;
+    d.from = d.to = day;
+    d.part = part;
+    if (day == today) { d.en = "today"; d.ko = "오늘"; }
+    else if (day == today + 1) { d.en = "tomorrow"; d.ko = "내일"; }
+    else if (day == today + 2) { d.en = "the day after tomorrow"; d.ko = "모레"; }
+    else { d.en = "on " + dateEn(day); d.ko = dateKo(day); }
+    return d;
+}
+
+Days::Part partNamed(const std::string& p) {
+    if (p == "morning" || p == "아침" || p == "오전" || p == "새벽") return Days::Morning;
+    if (p == "점심" || p == "낮") return Days::Noon;
+    if (p == "afternoon" || p == "오후") return Days::Afternoon;
+    if (p == "evening" || p == "저녁") return Days::Evening;
+    if (p == "night" || p == "밤") return Days::Night;
+    return Days::None;
+}
+
+// The day the month and day name: this year's, or next year's once it's gone.
+std::optional<int> monthDay(int month, int day, int today) {
+    const auto t = personal::dateOf(today);
+    for (int y : {t.year, t.year + 1})
+        if (personal::validDate(y, month, day) && personal::dayOf(y, month, day) >= today) return personal::dayOf(y, month, day);
+    return std::nullopt;
+}
+
+// Takes the days said out of s. `ranges`: a week or a weekend will do too.
+std::optional<Days> takeDays(std::string& s, int today, bool ranges) {
+    static const std::string end = "(?= |$)";
+    static const std::string ko_end = "(?:에|에는|엔|은|는|의|도)?(?= |$)";
+    static const regex en_after("(?:^| )(?:on |for )?the day after tomorrow" + end);
+    static const regex en_tomorrow("(?:^| )(?:for )?tomorrow(?: (morning|afternoon|evening|night))?" + end);
+    static const regex en_today("(?:^| )(?:(?:for |on )?today(?: (morning|afternoon|evening))?|this (morning|afternoon|evening)|(tonight))" + end);
+    static const regex en_weekday("(?:^| )(?:on |for )?(this coming |this |coming |next )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?: (morning|afternoon|evening|night))?" + end);
+    static const regex en_month_day("(?:^| )(?:on |for )?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.? (\\d{1,2})(?:st|nd|rd|th)?" + end);
+    static const regex en_day_month("(?:^| )(?:on |for )?the (\\d{1,2})(?:st|nd|rd|th)?(?: of (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)?" + end);
+    static const regex en_week("(?:^| )(?:for |during )?(this|next) week" + end);
+    static const regex en_weekend("(?:^| )(?:on |for |over |at )?(this|next|the) weekend" + end);
+    static const regex ko_rel("(?:^| )(오늘|내일 ?모레|내일|모레|글피)" + ko_end);
+    static const regex ko_weekday("(?:^| )(?:(이번 ?주|다음 ?주|담주|다다음 ?주) )?(월|화|수|목|금|토|일)요일" + ko_end);
+    static const regex ko_month_day("(?:^| )(\\d{1,2}) ?월 ?(\\d{1,2}) ?일" + ko_end);
+    static const regex ko_day("(?:^| )(\\d{1,2}) ?일" + ko_end);
+    static const regex ko_weekend("(?:^| )(이번 ?주말|다음 ?주말|주말)" + ko_end);
+    static const regex ko_week("(?:^| )(이번 ?주|다음 ?주|담주)" + ko_end);
+
+    const int monday = mondayOf(today);
+    if (cut(s, en_after)) return oneDay(today + 2, today);
+    if (auto g = cut(s, en_tomorrow)) return oneDay(today + 1, today, partNamed((*g)[1]));
+    if (auto g = cut(s, en_today))
+        return oneDay(today, today, !(*g)[3].empty() ? Days::Night : partNamed((*g)[1] + (*g)[2]));
+    if (auto g = cut(s, en_weekday)) {
+        const int w = (weekdayNamed((*g)[2]) + 6) % 7;   // from Monday
+        const int day = (*g)[1] == "next " ? monday + 7 + w : today + (w - (today - monday) + 7) % 7;
+        return oneDay(day, today, partNamed((*g)[3]));
+    }
+    if (auto g = cut(s, en_month_day)) {
+        const auto day = monthDay(monthNamed((*g)[1]), std::stoi((*g)[2]), today);
+        return day ? std::optional(oneDay(*day, today)) : std::nullopt;
+    }
+    if (auto g = cut(s, en_day_month)) {
+        const int n = std::stoi((*g)[1]);
+        std::optional<int> day;
+        if (!(*g)[2].empty()) {
+            day = monthDay(monthNamed((*g)[2]), n, today);
+        } else {   // "the 25th": this month's, or next month's once it's gone
+            auto t = personal::dateOf(today);
+            day = monthDay(t.month, n, today);
+            if (!day || *day >= today + 62) day = monthDay(t.month % 12 + 1, n, today);
+        }
+        return day ? std::optional(oneDay(*day, today)) : std::nullopt;
+    }
+    if (auto g = cut(s, ko_rel)) {
+        const std::string& w = (*g)[1];
+        return oneDay(today + (w == "오늘" ? 0 : w == "내일" ? 1 : w == "글피" ? 3 : 2), today);
+    }
+    if (auto g = cut(s, ko_weekday)) {
+        const std::string& wk = (*g)[1];
+        const int w = (weekdayNamed((*g)[2]) + 6) % 7;
+        const int weeks = wk.empty() ? -1 : wk.rfind("다다음", 0) == 0 ? 2 : wk.rfind("이번", 0) == 0 ? 0 : 1;
+        const int day = weeks < 0 ? today + (w - (today - monday) + 7) % 7 : monday + 7 * weeks + w;
+        return oneDay(day, today);
+    }
+    if (auto g = cut(s, ko_month_day)) {
+        const auto day = monthDay(std::stoi((*g)[1]), std::stoi((*g)[2]), today);
+        return day ? std::optional(oneDay(*day, today)) : std::nullopt;
+    }
+    if (auto g = cut(s, ko_day)) {
+        const auto t = personal::dateOf(today);
+        auto day = monthDay(t.month, std::stoi((*g)[1]), today);
+        if (!day || *day >= today + 62) day = monthDay(t.month % 12 + 1, std::stoi((*g)[1]), today);
+        return day ? std::optional(oneDay(*day, today)) : std::nullopt;
+    }
+    if (!ranges) return std::nullopt;
+    const auto range = [](int from, int to, std::string en, std::string ko) {
+        Days d;
+        d.from = from;
+        d.to = to;
+        d.en = std::move(en);
+        d.ko = std::move(ko);
+        return d;
+    };
+    if (auto g = cut(s, en_weekend)) {
+        const bool next = (*g)[1] == "next";
+        return range(monday + 5 + (next ? 7 : 0), monday + 6 + (next ? 7 : 0), next ? "next weekend" : "this weekend", next ? "다음 주말" : "이번 주말");
+    }
+    if (auto g = cut(s, en_week)) {
+        const bool next = (*g)[1] == "next";
+        return next ? range(monday + 7, monday + 13, "next week", "다음 주") : range(monday, monday + 6, "this week", "이번 주");
+    }
+    if (auto g = cut(s, ko_weekend)) {
+        const bool next = (*g)[1].rfind("다음", 0) == 0;
+        return range(monday + 5 + (next ? 7 : 0), monday + 6 + (next ? 7 : 0), next ? "next weekend" : "this weekend", next ? "다음 주말" : "이번 주말");
+    }
+    if (auto g = cut(s, ko_week)) {
+        const bool next = (*g)[1].rfind("이번", 0) != 0;
+        return next ? range(monday + 7, monday + 13, "next week", "다음 주") : range(monday, monday + 6, "this week", "이번 주");
+    }
+    return std::nullopt;
+}
+
+// The hour of "3" as said: "3 pm", "오후 3시", "3 in the afternoon", or a guess for a
+// bare one (1 to 6: the afternoon; 7 to 11: the morning). -1: no such hour.
+int hourOf(int h, const std::string& marker, Days::Part part) {
+    if (h > 23) return -1;
+    if (h > 12 || h == 0) return h;
+    if (marker == "am" || marker == "a.m.") return h == 12 ? 0 : h;
+    if (marker == "pm" || marker == "p.m.") return h == 12 ? 12 : h + 12;
+    const Days::Part p = partNamed(marker) != Days::None ? partNamed(marker) : part;
+    switch (p) {
+    case Days::Morning: return h == 12 ? 0 : h;
+    case Days::Afternoon:
+    case Days::Evening: return h == 12 ? 12 : h + 12;
+    case Days::Night: return h == 12 ? 0 : h >= 6 ? h + 12 : h;    // 밤 9시: 21; 밤 2시: 2
+    case Days::Noon: return h >= 11 ? h : h + 12;                  // 낮 12시, 낮 2시
+    default: return h == 12 ? 12 : h <= 6 ? h + 12 : h;
+    }
+}
+
+struct Clock { int h = -1, m = 0; };
+
+// Takes the time said out of s: "at 3", "3:30 pm", "noon"; "오후 3시 반", "15:30".
+std::optional<Clock> takeTime(std::string& s, Days::Part part) {
+    static const regex en_marked("(?:^| )(?:at |from )?(\\d{1,2})(?::(\\d{2}))? ?(am|pm|a\\.m\\.|p\\.m\\.|o'clock)(?= |$)");
+    static const regex en_at("(?:^| )(?:at|from) (\\d{1,2})(?::(\\d{2}))?(?= |$)");
+    static const regex colon("(?:^| )(?:at |from )?(\\d{1,2}):(\\d{2})(?:에|부터)?(?= |$)");
+    static const regex en_noon("(?:^| )(?:at )?(noon|midday|midnight)(?= |$)");
+    static const regex ko("(?:^| )(?:(오전|오후|아침|점심|저녁|밤|새벽|낮) ?)?(\\d{1,2}) ?시(?: ?(반)| ?(\\d{1,2}) ?분)?(?:에|부터)?(?= |$)");
+    static const regex ko_marked_colon("(?:^| )(오전|오후) ?(\\d{1,2}):(\\d{2})(?:에|부터)?(?= |$)");
+    static const regex ko_noon("(?:^| )(정오|자정)(?:에)?(?= |$)");
+    const auto at = [](int h, int m) -> std::optional<Clock> {
+        if (h < 0 || h > 23 || m < 0 || m > 59) return std::nullopt;
+        return Clock{h, m};
+    };
+    if (auto g = cut(s, en_marked))
+        return at(hourOf(std::stoi((*g)[1]), (*g)[3], part), (*g)[2].empty() ? 0 : std::stoi((*g)[2]));
+    if (auto g = cut(s, ko_marked_colon))
+        return at(hourOf(std::stoi((*g)[2]), (*g)[1], part), std::stoi((*g)[3]));
+    if (auto g = cut(s, colon)) {
+        const int h = std::stoi((*g)[1]);
+        return at(h > 12 ? h : hourOf(h, "", part), std::stoi((*g)[2]));
+    }
+    if (auto g = cut(s, en_at)) return at(hourOf(std::stoi((*g)[1]), "", part), (*g)[2].empty() ? 0 : std::stoi((*g)[2]));
+    if (auto g = cut(s, en_noon)) return Clock{(*g)[1] == "midnight" ? 0 : 12, 0};
+    if (auto g = cut(s, ko_noon)) return Clock{(*g)[1] == "자정" ? 0 : 12, 0};
+    if (auto g = cut(s, ko))
+        return at(hourOf(std::stoi((*g)[2]), (*g)[1], part), !(*g)[3].empty() ? 30 : (*g)[4].empty() ? 0 : std::stoi((*g)[4]));
+    return std::nullopt;
+}
+
+// When in the day, said with no hour ("tomorrow evening", "내일 저녁에"): 9, 12, 3, 6 or 8 o'clock.
+std::optional<Clock> partTime(std::string& s, Days::Part part) {
+    static const regex ko_part("(?:^| )(아침|점심|오후|저녁|밤)(?:에)?(?= |$)");
+    if (auto g = cut(s, ko_part)) part = partNamed((*g)[1]);
+    switch (part) {
+    case Days::Morning: return Clock{9, 0};
+    case Days::Noon: return Clock{12, 0};
+    case Days::Afternoon: return Clock{15, 0};
+    case Days::Evening: return Clock{18, 0};
+    case Days::Night: return Clock{20, 0};
+    default: return std::nullopt;
+    }
+}
+
+// "What's on tomorrow?", "Am I free next Monday?", "내일 일정 알려줘", "이번 주 일정 뭐야?".
+std::optional<QuickCommand> calendarLook(const std::string& question, int today) {
+    std::string s = question;
+    const auto days = takeDays(s, today, true);
+    if (!days) return std::nullopt;
+    static const regex en(
+        "^(?:what's|what is|whats)(?: (?:on|happening|planned))?(?: (?:my|the) (?:calendar|schedule|agenda))?(?: (?:like|for|on))?$|"
+        "^(?:what's|what is|whats) (?:my|the) (?:calendar|schedule|agenda|plan|plans)(?: (?:like|for|on))?$|"
+        "^what (?:do|did) i have(?: (?:on|going on|planned|scheduled|on my calendar))?$|"
+        "^what have i got(?: on)?$|"
+        "^what are my (?:plans|events|appointments|meetings)$|"
+        "^(?:do i have|have i got|is there|are there) (?:anything|any events|any meetings|any appointments|any plans|something)(?: (?:on|planned|scheduled|on my calendar|in my calendar))?$|"
+        "^(?:show|read|check|tell)(?: me)? (?:my |the )?(?:calendar|schedule|agenda|events|appointments|plans)(?: for)?$|"
+        "^am i (?:free|busy)$|^any (?:events|meetings|appointments|plans)$|^my (?:calendar|schedule|agenda)$");
+    static const regex ko(
+        "^(?:(?:나|내|제) )?(?:(?:일정|약속|스케줄|계획)(?:이|은|는|을|를)?)?(?: ?(?:뭐야|뭐예요|뭐에요|뭐지|뭐 ?있어|뭐 ?있어요|뭐 ?있지|뭐 ?있나|"
+        "있어|있어요|있나|있니|있나요|있는지 알려 ?줘|알려 ?줘|알려 ?주세요|알려 ?줄래|보여 ?줘|보여 ?주세요|확인해 ?줘|확인해 ?주세요|어때|어때요|어떻게 돼|어떻게 돼요))?$");
+    static const regex ko_said("(?:일정|약속|스케줄|계획|뭐 ?있)");
+    tidy(s);
+    const bool ko_ok = std::regex_match(s, ko) && std::regex_search(s, ko_said);   // not a bare "내일"
+    if (!std::regex_match(s, en) && !ko_ok) return std::nullopt;
+    QuickCommand q;
+    q.tool = "list_calendar_events";
+    q.args.set("from_date", personal::dayText(days->from));
+    q.args.set("to_date", personal::dayText(days->to));
+    q.when_en = days->en;
+    q.when_ko = days->ko;
+    return q;
+}
+
+// "Add dentist Friday at 3", "Schedule lunch with Sam next Monday at noon";
+// "내일 오후 3시에 치과 추가해 줘", "다음 주 월요일에 회의 잡아 줘". The day must be said.
+std::optional<QuickCommand> calendarAdd(const std::string& question, const std::string& original, int today) {
+    static const regex en_verb("^(add|schedule|put|book|create|make|set up|plan) (.+)$");
+    static const regex en_calendar("(?:^| )(?:to|on|in|into) (?:my |the )?(?:calendar|schedule|agenda)(?= |$)");
+    static const regex en_event("^(?:an? )?(?:new )?(?:calendar )?(?:event|appointment|entry)(?: (?:called|named|titled|for))? ");
+    static const regex ko_verb(
+        "^(.+?) ?(?:추가|등록|저장|넣어|잡아|만들어)(?: ?(?:해|해 ?줘|해 ?주세요|해 ?줄래|해 ?줄래요|줘|주세요|줄래|해요|하자|놔 ?줘|둬|둬 ?줘))?$");
+    static const regex ko_calendar("(?:^| )(?:캘린더|달력|일정표)(?:에|에다|에다가)?(?= |$)");
+    static const regex ko_tail("(?: ?(?:일정|약속|스케줄|이벤트))?(?:을|를|으로|로|이|가)?$");
+    static const regex not_calendar("(?:^| )(?:list|note|notes|reminder|reminders|cart|playlist)(?= |$)| (?:to|until|till) \\d");
+
+    std::string body;
+    bool en = false;
+    smatch m;
+    if (std::regex_match(question, m, en_verb)) {
+        en = true;
+        body = m[2].str();
+        const std::string verb = m[1].str();
+        const bool said_calendar = static_cast<bool>(cut(body, en_calendar));
+        if (!said_calendar && verb != "add" && verb != "schedule" && verb != "book") return std::nullopt;
+        body = std::regex_replace(body, en_event, "");
+    } else if (std::regex_match(question, m, ko_verb)) {
+        body = m[1].str();
+        cut(body, ko_calendar);
+    } else {
+        return std::nullopt;
+    }
+    if (std::regex_search(body, not_calendar)) return std::nullopt;
+    const auto days = takeDays(body, today, false);
+    if (!days) return std::nullopt;
+    auto time = takeTime(body, days->part);
+    if (!time) time = partTime(body, days->part);
+    std::string title = body;
+    if (en) {
+        static const regex article("^(?:a|an|the) ");
+        title = std::regex_replace(title, article, "");
+        static const regex on_end(" (?:on|at|for)$");
+        title = std::regex_replace(title, on_end, "");
+    } else {
+        title = std::regex_replace(title, ko_tail, "");
+        static const regex lead_ko("^(?:에|에는) ");
+        title = std::regex_replace(title, lead_ko, "");
+    }
+    tidy(title);
+    if (title.empty() || title.size() > 60 || title.find_first_of("0123456789") != std::string::npos) return std::nullopt;
+    static const regex clock_words("(?:^| )(?:alarm|timer|reminder|알람|타이머|알림)(?= |$)");
+    if (std::regex_search(title, clock_words)) return std::nullopt;   // (Clock's, or the model's)
+    if (en) {   // as it was written: "Lunch with Sam"
+        std::string low = original;
+        for (char& c : low) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (const auto at = low.find(title); at != std::string::npos) title = original.substr(at, title.size());
+        if (title[0] >= 'a' && title[0] <= 'z') title[0] = static_cast<char>(title[0] - 'a' + 'A');
+    }
+    QuickCommand q;
+    q.tool = "add_calendar_event";
+    q.args.set("title", title);
+    q.args.set("date", personal::dayText(days->from));
+    q.args.set("start_time", time ? hhmm(time->h, time->m) : std::string());
+    q.args.set("end_time", "");
+    q.args.set("location", "");
+    q.args.set("reminder_minutes", 0);
+    q.when_en = days->en;
+    q.when_ko = days->ko;
+    return q;
+}
+
 // "1 hour 30 minutes", "1시간 30분", "30 seconds".
 std::string lengthOf(double minutes, bool ko) {
     const long secs = std::lround(minutes * 60);
@@ -318,9 +673,70 @@ std::string clockOf(const std::string& time, bool ko) {
     return std::string(b) + (h < 12 ? " AM" : " PM");
 }
 
+// "10 AM", "3:30 PM"; "오전 10시", "오후 3시 30분".
+std::string timeSaid(int h, int m, bool ko) {
+    const int h12 = h % 12 == 0 ? 12 : h % 12;
+    if (ko) return std::string(h < 12 ? "오전 " : "오후 ") + std::to_string(h12) + "시" + (m ? " " + std::to_string(m) + "분" : "");
+    char b[16];
+    if (m) std::snprintf(b, sizeof(b), "%d:%02d", h12, m);
+    else std::snprintf(b, sizeof(b), "%d", h12);
+    return std::string(b) + (h < 12 ? " AM" : " PM");
+}
+
+// The events list_calendar_events found, read out: "Tomorrow (Wednesday, December 23):
+// 10 AM Dentist, all day Mom's birthday."; "내일(12월 23일 수요일) 일정: 오전 10시 치과."
+std::string eventsSaid(const QuickCommand& q, const ToolOutput& out, bool ko) {
+    const int from = personal::dayFrom(q.args["from_date"].str()), to = personal::dayFrom(q.args["to_date"].str());
+    const bool one = from == to;
+    std::string head;
+    if (ko) head = one && q.when_ko != dateKo(from) ? q.when_ko + "(" + dateKo(from) + ")" : q.when_ko;
+    else {
+        head = q.when_en.rfind("on ", 0) == 0 ? q.when_en.substr(3) : q.when_en;
+        if (one && head != dateEn(from)) head += " (" + dateEn(from) + ")";
+        if (!head.empty() && head[0] >= 'a' && head[0] <= 'z') head[0] = static_cast<char>(head[0] - 'a' + 'A');
+    }
+    static const regex row("^(\\d{4}-\\d{2}-\\d{2}) (?:all day|(\\d{2}):(\\d{2})-\\d{2}:\\d{2}) (.*)$");
+    struct Item { int day; std::string said; };
+    std::vector<Item> items;
+    size_t more = 0;
+    size_t at = 0;
+    while (at < out.text.size()) {
+        size_t nl = out.text.find('\n', at);
+        if (nl == std::string::npos) nl = out.text.size();
+        const std::string line = out.text.substr(at, nl - at);
+        at = nl + 1;
+        smatch m;
+        if (!std::regex_match(line, m, row)) continue;
+        if (items.size() == 10) { ++more; continue; }
+        const std::string when = m[2].matched ? timeSaid(std::stoi(m[2].str()), std::stoi(m[3].str()), ko) : (ko ? "종일" : "all day");
+        items.push_back({personal::dayFrom(m[1].str()), when + " " + m[4].str()});
+    }
+    if (const auto gone = out.text.find("\u2026and "); gone != std::string::npos) more += std::strtoul(out.text.c_str() + gone + 7, nullptr, 10);
+    if (items.empty()) {
+        if (ko) return head + " 일정은 없어요.";
+        return "Nothing on your calendar " + q.when_en + ".";
+    }
+    std::string said = ko ? head + " 일정: " : head + ": ";
+    int last_day = INT_MIN;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& it = items[i];
+        if (!one && it.day != last_day) {
+            if (i) said += ". ";
+            said += (ko ? dateKo(it.day) + " " : dateEn(it.day) + ", ");
+            last_day = it.day;
+        } else if (i) {
+            said += ", ";
+        }
+        said += it.said;
+    }
+    said += ".";
+    if (more) said += ko ? " 외 " + std::to_string(more) + "개가 더 있어요." : " And " + std::to_string(more) + " more.";
+    return said;
+}
+
 }  // namespace
 
-std::optional<QuickCommand> quickCommand(const std::string& question) {
+std::optional<QuickCommand> quickCommand(const std::string& question, std::time_t now) {
     const std::string s = normal(question);
     if (s.empty() || s.size() > 120) return std::nullopt;
     if (auto q = timer(s)) return q;
@@ -328,6 +744,9 @@ std::optional<QuickCommand> quickCommand(const std::string& question) {
     if (auto q = sound(s)) return q;
     if (auto q = setting(s)) return q;
     if (auto q = weather(s)) return q;
+    const int today = todayOf(now);
+    if (auto q = calendarLook(s, today)) return q;
+    if (auto q = calendarAdd(s, question, today)) return q;
     return std::nullopt;
 }
 
@@ -366,6 +785,8 @@ ToolOutput runQuick(const QuickCommand& q) {
 
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
+    if (out.error && q.tool == "add_calendar_event" && out.text.find("in the past") != std::string::npos)
+        return ko ? "그날은 이미 지났어요. 어느 날인지 다시 말해 주세요." : "That day has already gone by. Which day do you mean?";
     if (out.error) return out.text;
     if (out.text.rfind("The person said no", 0) == 0)
         return ko ? "알겠어요, 아무것도 바꾸지 않았어요." : "OK, nothing was changed.";
@@ -407,6 +828,14 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         }
         if (ko) return v == "on" ? "블루투스를 켰어요." : "블루투스를 껐어요.";
         return v == "on" ? "Bluetooth is on." : "Bluetooth is off.";
+    }
+    if (q.tool == "list_calendar_events") return eventsSaid(q, out, ko);
+    if (q.tool == "add_calendar_event") {
+        const int day = personal::dayFrom(a["date"].str());
+        const std::string& start = a["start_time"].str();
+        const std::string at = start.empty() ? "" : timeSaid(std::stoi(start.substr(0, 2)), std::stoi(start.substr(3, 2)), ko);
+        if (ko) return dateKo(day) + (at.empty() ? "" : " " + at) + "에 \u2018" + a["title"].str() + "\u2019 일정을 추가했어요.";
+        return "Added \u201c" + a["title"].str() + "\u201d on " + dateEn(day) + (at.empty() ? " (all day)" : " at " + at) + ".";
     }
     return out.text;
 }

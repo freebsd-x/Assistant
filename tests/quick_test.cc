@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 
 using namespace assistant;
@@ -150,7 +151,126 @@ static void endings() {
         if (endsConversation(said)) { std::fprintf(stderr, "%s:%d: taken as the end: %s\n", __FILE__, __LINE__, said); ++failures; }
 }
 
+// Tuesday, December 22, 2026, 10 in the morning: what "tomorrow" and "Friday" are.
+static std::time_t tuesday() {
+    struct tm t{};
+    t.tm_year = 126;
+    t.tm_mon = 11;
+    t.tm_mday = 22;
+    t.tm_hour = 10;
+    t.tm_isdst = -1;
+    return std::mktime(&t);
+}
+
+static std::string on(const std::string& question) {
+    const auto q = quickCommand(question, tuesday());
+    return q ? q->tool + " " + q->args.dump() : "-";
+}
+
+#define ON(question, expected)                                                    \
+    do {                                                                          \
+        const std::string got = on(question);                                     \
+        if (got != (expected)) {                                                  \
+            std::fprintf(stderr, "%s:%d: %s\n   got: %s\n  want: %s\n", __FILE__, __LINE__, question, got.c_str(), expected); \
+            ++failures;                                                           \
+        }                                                                         \
+    } while (0)
+
+#define LOOK(from, to) "list_calendar_events {\"from_date\":\"" from "\",\"to_date\":\"" to "\"}"
+#define ADD(title, date, time) "add_calendar_event {\"title\":\"" title "\",\"date\":\"" date "\",\"start_time\":\"" time "\",\"end_time\":\"\",\"location\":\"\",\"reminder_minutes\":0}"
+
+static void calendarLooks() {
+    ON("What's on my calendar tomorrow?", LOOK("2026-12-23", "2026-12-23"));
+    ON("what's on tomorrow", LOOK("2026-12-23", "2026-12-23"));
+    ON("What do I have today?", LOOK("2026-12-22", "2026-12-22"));
+    ON("what do I have on Friday", LOOK("2026-12-25", "2026-12-25"));
+    ON("Am I free next Monday?", LOOK("2026-12-28", "2026-12-28"));
+    ON("Do I have anything on Tuesday?", LOOK("2026-12-22", "2026-12-22"));       // today is one
+    ON("what's my schedule for the day after tomorrow", LOOK("2026-12-24", "2026-12-24"));
+    ON("What's on this week?", LOOK("2026-12-21", "2026-12-27"));
+    ON("show me my calendar for next week", LOOK("2026-12-28", "2027-01-03"));
+    ON("any plans this weekend", LOOK("2026-12-26", "2026-12-27"));
+    ON("What's on January 5th?", LOOK("2027-01-05", "2027-01-05"));               // next year's
+    ON("what's on the 30th", LOOK("2026-12-30", "2026-12-30"));
+    ON("내일 일정 알려줘", LOOK("2026-12-23", "2026-12-23"));
+    ON("오늘 일정 뭐야?", LOOK("2026-12-22", "2026-12-22"));
+    ON("이번 주 금요일 일정 있어?", LOOK("2026-12-25", "2026-12-25"));
+    ON("다음 주 월요일에 뭐 있어?", LOOK("2026-12-28", "2026-12-28"));
+    ON("이번 주 일정", LOOK("2026-12-21", "2026-12-27"));
+    ON("다음주 일정 보여줘", LOOK("2026-12-28", "2027-01-03"));
+    ON("주말에 약속 있어?", LOOK("2026-12-26", "2026-12-27"));
+    ON("12월 31일 일정 어때?", LOOK("2026-12-31", "2026-12-31"));
+    ON("금요일 스케줄 확인해 줘", LOOK("2026-12-25", "2026-12-25"));
+    // Not the calendar.
+    ON("What's the weather tomorrow?", "-");
+    ON("what day is it tomorrow", "-");
+    ON("tomorrow", "-");
+    ON("내일", "-");
+    ON("내일 날씨 어때?", "-");
+    ON("what's on TV tomorrow", "-");
+}
+
+static void calendarAdds() {
+    ON("Add dentist Friday at 3", ADD("Dentist", "2026-12-25", "15:00"));
+    ON("Schedule lunch with Sam next Monday at noon", ADD("Lunch with Sam", "2026-12-28", "12:00"));
+    ON("add a meeting to my calendar tomorrow at 10:30am", ADD("Meeting", "2026-12-23", "10:30"));
+    ON("Put Mom's birthday on my calendar on January 5", ADD("Mom's birthday", "2027-01-05", ""));
+    ON("add team dinner tomorrow evening", ADD("Team dinner", "2026-12-23", "18:00"));
+    ON("book a haircut on Saturday at 11", ADD("Haircut", "2026-12-26", "11:00"));
+    ON("add call with the bank tomorrow at 9 pm", ADD("Call with the bank", "2026-12-23", "21:00"));
+    ON("add an event called Standup today at 4:15", ADD("Standup", "2026-12-22", "16:15"));
+    ON("schedule a movie tonight at 8", ADD("Movie", "2026-12-22", "20:00"));
+    ON("내일 오후 3시에 치과 일정 추가해 줘", ADD("치과", "2026-12-23", "15:00"));
+    ON("금요일 3시 회의 잡아 줘", ADD("회의", "2026-12-25", "15:00"));
+    ON("다음 주 월요일에 회의 추가해 줘", ADD("회의", "2026-12-28", ""));
+    ON("12월 31일 저녁에 가족 모임 등록해 줘", ADD("가족 모임", "2026-12-31", "18:00"));
+    ON("내일 아침 7시 반에 운동 일정 넣어줘", ADD("운동", "2026-12-23", "07:30"));
+    ON("캘린더에 모레 10시 병원 추가", ADD("병원", "2026-12-24", "10:00"));
+    ON("이번 주 토요일 밤 9시에 영화 약속 잡아줘", ADD("영화", "2026-12-26", "21:00"));
+    // Not the calendar (or not one the built-in reading is sure of): the model's.
+    ON("add milk to my shopping list tomorrow", "-");
+    ON("add 2 and 3", "-");
+    ON("make dinner tomorrow at 6", "-");                       // (no calendar said)
+    ON("add dentist", "-");                                     // (no day)
+    ON("add a meeting tomorrow from 3 to 4pm", "-");            // (an end: the model's)
+    ON("내일 7시 알람 추가해 줘", "-");
+    ON("치과 추가해 줘", "-");
+}
+
+static void calendarAnswers() {
+    const auto ask = [](const char* question) { return *quickCommand(question, tuesday()); };
+    const ToolOutput two{"2026-12-23 10:00-11:00 Dentist (Main St)\n2026-12-23 all day Mom's birthday\n"};
+    CHECK(quickAnswer("What's on tomorrow?", ask("What's on tomorrow?"), two) ==
+          "Tomorrow (Wednesday, December 23): 10 AM Dentist (Main St), all day Mom's birthday.");
+    CHECK(quickAnswer("내일 일정 알려줘", ask("내일 일정 알려줘"), two) ==
+          "내일(12월 23일 수요일) 일정: 오전 10시 Dentist (Main St), 종일 Mom's birthday.");
+    const ToolOutput none{"No events on those days."};
+    CHECK(quickAnswer("What's on tomorrow?", ask("What's on tomorrow?"), none) == "Nothing on your calendar tomorrow.");
+    CHECK(quickAnswer("what's on friday", ask("what's on friday"), none) == "Nothing on your calendar on Friday, December 25.");
+    CHECK(quickAnswer("내일 일정 알려줘", ask("내일 일정 알려줘"), none) == "내일(12월 23일 수요일) 일정은 없어요.");
+    const ToolOutput week{"2026-12-22 15:30-16:30 Call\n2026-12-25 all day Holiday\n2026-12-25 18:00-19:00 Dinner\n"};
+    CHECK(quickAnswer("What's on this week?", ask("What's on this week?"), week) ==
+          "This week: Tuesday, December 22, 3:30 PM Call. Friday, December 25, all day Holiday, 6 PM Dinner.");
+    CHECK(quickAnswer("이번 주 일정", ask("이번 주 일정"), week) ==
+          "이번 주 일정: 12월 22일 화요일 오후 3시 30분 Call. 12월 25일 금요일 종일 Holiday, 오후 6시 Dinner.");
+    const ToolOutput added{"Event added to the calendar (id 4)."};
+    CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), added) ==
+          "Added \u201cDentist\u201d on Friday, December 25 at 3 PM.");
+    CHECK(quickAnswer("다음 주 월요일에 회의 추가해 줘", ask("다음 주 월요일에 회의 추가해 줘"), added) ==
+          "12월 28일 월요일에 \u2018회의\u2019 일정을 추가했어요.");
+    CHECK(quickAnswer("금요일 3시 회의 잡아 줘", ask("금요일 3시 회의 잡아 줘"), added) ==
+          "12월 25일 금요일 오후 3시에 \u2018회의\u2019 일정을 추가했어요.");
+    const ToolOutput past{"2026-12-21 is in the past (today is 2026-12-22). Ask the person which day they mean.", true};
+    CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), past) ==
+          "That day has already gone by. Which day do you mean?");
+    const ToolOutput no{"The person said no, so nothing was changed. Don't try it another way."};
+    CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), no) == "OK, nothing was changed.");
+}
+
 int main() {
+    calendarLooks();
+    calendarAdds();
+    calendarAnswers();
     endings();
     timers();
     alarms();

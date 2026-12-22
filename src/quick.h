@@ -1,6 +1,7 @@
 #pragma once
 // Built-in commands: the everyday requests ("10분 타이머", "set an alarm for 7:30",
-// "볼륨 30", "turn off Bluetooth", "오늘 날씨 어때?") recognised here, in Korean and
+// "볼륨 30", "turn off Bluetooth", "오늘 날씨 어때?", "what's on tomorrow?", "금요일 3시에
+// 치과 추가해 줘") recognised here, in Korean and
 // English, without asking the model. A small model on this PC gets them wrong a
 // third of the time (tests/eval); these are done at once, as asked.
 //
@@ -9,6 +10,7 @@
 #include "json.h"
 #include "tools.h"
 
+#include <ctime>
 #include <optional>
 #include <string>
 
@@ -23,9 +25,11 @@ struct QuickCommand {
     std::string tool;   // as the model would call it (toolSpecs())
     Json        args = Json::object();
     int         volume_by = 0;   // set_volume: up or down from where it is, instead of "level"
+    std::string when_en, when_ko;   // the calendar's days, as said back: "tomorrow", "다음 주"
 };
 
-std::optional<QuickCommand> quickCommand(const std::string& question);
+// `now` decides what "tomorrow" and "this Friday" are.
+std::optional<QuickCommand> quickCommand(const std::string& question, std::time_t now = std::time(nullptr));
 
 // Does it (asking the person where the tool does), as runTool.
 ToolOutput runQuick(const QuickCommand& q);

@@ -19,8 +19,8 @@ OpenAI-style (chat completions) server; one request at a time.
 import argparse
 import json
 import os
-import subprocess
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -213,7 +213,8 @@ def quick_of(args, asks):
     """What the Assistant's built-in commands (src/quick.cc) make of each question."""
     if not args.quick:
         return {}
-    out = subprocess.run([args.quick, "--quick"], input="\n".join(asks) + "\n", capture_output=True,
+    day = re.search(r"\d{4}-\d{2}-\d{2}", args.now or "")   # (the made-up tools' day)
+    out = subprocess.run([args.quick, "--quick"] + ([day.group(0)] if day else []), input="\n".join(asks) + "\n", capture_output=True,
                          text=True, check=True).stdout.splitlines()
     return {a: json.loads(line) for a, line in zip(asks, out)}
 
