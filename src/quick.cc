@@ -813,6 +813,167 @@ std::string eventsSaid(const QuickCommand& q, const ToolOutput& out, bool ko) {
 
 }  // namespace
 
+// ── Reminders: a short event in the calendar that tells the person at its start ──
+
+// "in 20 minutes", "in an hour and a half"; "30분 후에", "1시간 뒤에", "10분 있다가".
+std::optional<double> takeLater(std::string& s) {
+    static const regex en("(?:^| )in (an hour and a half|half an hour|an hour|a minute|"
+                          "\\d+(?:\\.\\d+)? ?(?:hours?|hrs?|h)(?: (?:and )?\\d+ ?(?:minutes?|mins?|m))?|\\d+ ?(?:minutes?|mins?|m))(?= |$)");
+    static const regex ko("(?:^| )(\\d+ ?시간(?: ?반| ?\\d+ ?분)?|\\d+ ?분|반 ?시간) ?(?:후에?|뒤에?|있다가|이따가?)(?= |$)");
+    for (const regex* r : {&en, &ko})
+        if (auto g = cut(s, *r)) {
+            std::string d = (*g)[1];
+            if (d == "반 시간" || d == "반시간") d = "30분";
+            if (auto m = minutesIn(d)) return m;
+            static const regex sp(" ");
+            if (auto m = minutesIn(std::regex_replace(d, sp, ""))) return m;   // ("1 시간 반")
+            return std::nullopt;
+        }
+    return std::nullopt;
+}
+
+// "Remind me to call Mom at 5", "Remind me at 9 tomorrow to take my medicine",
+// "Remind me in 20 minutes to check the oven", "Set a reminder for 5pm to call Mom";
+// "5시에 엄마한테 전화하라고 알려 줘", "내일 아침 9시에 약 먹으라고 알려 줘", "30분 후에
+// 오븐 확인하라고 알려 줘". No time: asked for one (date and time ""). A day with no
+// hour: 9 in the morning ("tomorrow morning": its part). A time already gone today: tomorrow.
+std::optional<QuickCommand> reminder(const std::string& question, const std::string& original, std::time_t now) {
+    static const regex en_ask("^(?:remind me|set (?:a |an )?reminder|add (?:a |an )?reminder|create (?:a |an )?reminder|"
+                              "make (?:a |an )?reminder|new reminder|reminder)(?: (.+))?$");
+    static const regex ko_ask("^(.+?)(하라고|으라고|이라고|라고) ?(?:좀 )?(?:알려|말해|리마인드해|상기시켜) ?(?:줘|줘요|주세요|줄래|줄래요|줄 ?수 ?있어)$");
+    static const regex ko_set("^(.+?) ?(?:리마인더|리마인드)(?:를|을)?(?: ?(?:설정|추가|등록|맞춰))?(?: ?해)?(?: ?(?:줘|줘요|주세요|줄래))?$");
+    std::string body;
+    bool ko = false;
+    std::string ko_form;
+    smatch m;
+    if (std::regex_match(question, m, en_ask)) {
+        body = m[1].str();
+    } else if (std::regex_match(question, m, ko_ask)) {
+        ko = true;
+        body = m[1].str();
+        ko_form = m[2].str();
+    } else if (std::regex_match(question, m, ko_set)) {
+        ko = true;
+        body = m[1].str();
+    } else {
+        return std::nullopt;
+    }
+
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    const int today = todayOf(now), minute_now = lt.tm_hour * 60 + lt.tm_min;
+    int day = personal::kNoDay, at = -1;     // (minutes into the day)
+    std::string en_when, ko_when;
+    const auto say_day = [&](int d) {
+        en_when = d == today ? "today" : d == today + 1 ? "tomorrow" : "on " + dateEn(d);
+        ko_when = d == today ? "오늘" : d == today + 1 ? "내일" : dateKo(d);
+    };
+    if (const auto later = takeLater(body)) {
+        if (*later < 1 || *later > 7 * 24 * 60) return std::nullopt;
+        const std::time_t due = now + static_cast<std::time_t>(std::lround(*later * 60));
+        struct tm d{};
+        localtime_r(&due, &d);
+        day = todayOf(due);
+        at = d.tm_hour * 60 + d.tm_min;
+        const long mins = std::lround(*later);
+        const std::string clock_en = timeSaid(d.tm_hour, d.tm_min, false), clock_ko = timeSaid(d.tm_hour, d.tm_min, true);
+        en_when = "in " + lengthOf(mins, false) + " (" + (day == today ? "" : day == today + 1 ? "tomorrow " : dateEn(day) + " ") + "at " + clock_en + ")";
+        ko_when = lengthOf(mins, true) + " 후(" + (day == today ? "" : day == today + 1 ? "내일 " : dateKo(day) + " ") + clock_ko + ")";
+    } else {
+        const auto days = takeDays(body, today, false);
+        auto time = takeTime(body, days ? days->part : Days::None);
+        if (!time && days) time = partTime(body, days->part);
+        if (days) day = days->from;
+        if (time) at = time->h * 60 + time->m;
+        if (day != personal::kNoDay && at < 0) at = 9 * 60;
+        if (day == personal::kNoDay && at >= 0) day = at > minute_now ? today : today + 1;
+        if (day != personal::kNoDay) {
+            say_day(day);
+            const std::string clock_en = timeSaid(at / 60, at % 60, false), clock_ko = timeSaid(at / 60, at % 60, true);
+            en_when += " at " + clock_en;
+            ko_when += " " + clock_ko;
+        }
+    }
+
+    // What it's for: what's left, as written.
+    static const regex en_lead("^(?:(?:for|about|to|that|of|on|at)(?: |$))+");
+    static const regex en_tail("(?: (?:on|at|for|to|please))+$");
+    static const regex ko_lead("^(?:에|에는) ");
+    static const regex ko_tail(" ?(?:에|에는)$");
+    std::string title = body;
+    if (!ko) {
+        title = std::regex_replace(title, en_lead, "");
+        title = std::regex_replace(title, en_tail, "");
+    } else {
+        title = std::regex_replace(title, ko_lead, "");
+        title = std::regex_replace(title, ko_tail, "");
+    }
+    tidy(title);
+    if (ko && !ko_form.empty()) {   // "전화하라고" → "전화하기", "약 먹으라고" → "약 먹기", "약속이라고" → "약속"
+        if (ko_form == "하라고") title += "하기";
+        else if (ko_form == "으라고" || ko_form == "라고") title += "기";
+    }
+    static const regex not_mine("(?:^| )(?:alarm|timer|알람|타이머)(?= |$)");
+    if (std::regex_search(title, not_mine)) return std::nullopt;
+    if (title.size() > 70) return std::nullopt;
+    if (!ko && !title.empty()) {
+        title = asWritten(original, title);
+        if (title[0] >= 'a' && title[0] <= 'z') title[0] = static_cast<char>(title[0] - 'a' + 'A');
+    }
+    if (title.empty()) return std::nullopt;   // ("remind me at 5": of what? the model asks)
+    static const regex asked("^(?:what|when|where|who|how|why|if|whether|which)(?: |$)", std::regex::icase);
+    if (!ko && std::regex_search(title, asked)) return std::nullopt;   // ("remind me what time it is")
+
+    QuickCommand q;
+    q.tool = "add_reminder";
+    q.args.set("title", title);
+    q.args.set("date", day == personal::kNoDay ? std::string() : personal::dayText(day));
+    q.args.set("time", day == personal::kNoDay ? std::string() : hhmm(at / 60, at % 60));
+    q.when_en = en_when;
+    q.when_ko = ko_when;
+    return q;
+}
+
+// "What are my reminders?", "리마인더 뭐 있어?"; "Cancel the milk reminder", "Cancel the
+// reminder to call Mom", "우유 리마인더 취소해 줘", "엄마한테 전화하라는 알림 지워 줘".
+std::optional<QuickCommand> reminderList(const std::string& s) {
+    static const regex en("^(?:what are|show|list|read|tell|check)(?: me)?(?: all)? (?:my|the) reminders$|^(?:list|show) reminders$|"
+                          "^(?:do i have|have i got|are there|have i set|did i set) any reminders(?: set)?$|^what reminders (?:do i have|have i set|are there)$|"
+                          "^(?:my|all my) reminders$");
+    static const regex ko("^(?:(?:내|제) )?(?:리마인더|알림 ?예약)(?: ?목록)?(?:이|은|는|을|를)? ?(?:뭐 ?있어|뭐 ?있어요|뭐 ?있지|뭐야|있어|있어요|"
+                          "보여 ?줘|보여 ?주세요|알려 ?줘|알려 ?주세요|확인해 ?줘)?$");
+    if (!std::regex_match(s, en) && !std::regex_match(s, ko)) return std::nullopt;
+    QuickCommand q;
+    q.tool = "list_reminders";
+    return q;
+}
+
+std::optional<QuickCommand> reminderCancel(const std::string& s) {
+    static const regex en1("^(?:cancel|delete|remove|clear|drop)(?: the| my)? reminder (?:to|about|for|of) (.+)$");
+    static const regex en2("^(?:cancel|delete|remove|clear|drop)(?: the| my)? (.+?) reminder$");
+    static const regex ko("^(.+?) ?(?:리마인더|알림)(?:을|를)? ?(?:취소|삭제|지워|없애)(?:해)? ?(?:줘|줘요|주세요|줄래)?$");
+    smatch m;
+    if (!std::regex_match(s, m, en1) && !std::regex_match(s, m, en2) && !std::regex_match(s, m, ko)) return std::nullopt;
+    std::string about = m[1].str();
+    static const regex ko_said("(?:하라는|으라는|라는|하라고 한|라고 한)$");
+    about = std::regex_replace(about, ko_said, "");
+    tidy(about);
+    static const regex not_one("^(?:all|every|all the|all my|모든|전부|다)$");
+    if (about.empty() || std::regex_match(about, not_one)) return std::nullopt;
+    QuickCommand q;
+    q.tool = "cancel_reminder";
+    q.args.set("about", about);
+    return q;
+}
+
+// "today at 5 PM", "tomorrow at 9 AM", "on Friday, December 25 at 8 AM"; "오늘 오후 5시".
+std::string reminderWhen(const std::string& line, bool ko) {
+    const int day = personal::dayFrom(line.substr(0, 10)), today = todayOf(std::time(nullptr));
+    const int h = std::stoi(line.substr(11, 2)), m = std::stoi(line.substr(14, 2));
+    if (ko) return (day == today ? std::string("오늘") : day == today + 1 ? std::string("내일") : dateKo(day)) + " " + timeSaid(h, m, true);
+    return (day == today ? std::string("today") : day == today + 1 ? std::string("tomorrow") : "on " + dateEn(day)) + " at " + timeSaid(h, m, false);
+}
+
 std::optional<QuickCommand> quickCommand(const std::string& question, std::time_t now) {
     const std::string s = normal(question);
     if (s.empty() || s.size() > 320) return std::nullopt;
@@ -826,6 +987,9 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     const int today = todayOf(now);
     if (auto q = calendarLook(s, today)) return q;
     if (auto q = calendarAdd(s, question, today)) return q;
+    if (auto q = reminderList(s)) return q;
+    if (auto q = reminderCancel(s)) return q;
+    if (auto q = reminder(s, question, now)) return q;
     return std::nullopt;
 }
 
@@ -864,6 +1028,8 @@ ToolOutput runQuick(const QuickCommand& q) {
 
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
+    if (out.error && q.tool == "add_reminder" && out.text.find("in the past") != std::string::npos)
+        return ko ? "그 시간은 이미 지났어요. 언제 알려 드릴까요?" : "That time has already gone by. When should I remind you?";
     if (out.error && q.tool == "add_calendar_event" && out.text.find("in the past") != std::string::npos)
         return ko ? "그날은 이미 지났어요. 어느 날인지 다시 말해 주세요." : "That day has already gone by. Which day do you mean?";
     if (out.error) return out.text;
@@ -944,6 +1110,37 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
             said += ko ? " 외 " + std::to_string(items.size() - 20) + "개는 대화 목록(Chats)에서 볼 수 있어요."
                        : " And " + std::to_string(items.size() - 20) + " more, in Chats.";
         return said;
+    }
+    if (q.tool == "list_reminders") {
+        std::vector<std::string> said;
+        for (size_t at = 0; at < out.text.size();) {
+            size_t nl = out.text.find('\n', at);
+            if (nl == std::string::npos) nl = out.text.size();
+            const std::string line = out.text.substr(at, nl - at);
+            at = nl + 1;
+            if (line.size() > 17) said.push_back(reminderWhen(line, ko) + (ko ? " " : ", ") + line.substr(17));
+        }
+        if (said.empty()) return ko ? "설정된 알림이 없어요." : "You don't have any reminders.";
+        std::string list;
+        for (size_t i = 0; i < said.size() && i < 10; ++i) list += (i ? (ko ? ", " : "; ") : "") + said[i];
+        if (said.size() > 10) list += ko ? " 외 " + std::to_string(said.size() - 10) + "개" : "; and " + std::to_string(said.size() - 10) + " more";
+        if (ko) return "알림이 " + std::to_string(said.size()) + "개 있어요: " + list + ".";
+        return (said.size() == 1 ? std::string("You have one reminder: ") : "You have " + std::to_string(said.size()) + " reminders: ") + list + ".";
+    }
+    if (q.tool == "cancel_reminder") {
+        if (out.text.rfind("canceled:", 0) != 0) return ko ? "그런 알림을 찾지 못했어요." : "I couldn't find a reminder like that.";
+        const std::string line = out.text.substr(9);
+        if (line.size() < 17) return out.text;
+        if (ko) return reminderWhen(line, true) + " 알림을 취소했어요: " + line.substr(17) + ".";
+        return "Canceled the reminder: " + line.substr(17) + " (" + reminderWhen(line, false) + ").";
+    }
+    if (q.tool == "add_reminder") {
+        if (out.text == "when")
+            return ko ? "언제 알려 드릴까요? \u201c5시에\u201d나 \u201c30분 후에\u201d처럼 시간을 넣어 다시 말해 주세요."
+                      : "When should I remind you? Say it again with a time, like \u201cat 5\u201d or \u201cin 30 minutes\u201d.";
+        const std::string& title = a["title"].str();
+        if (ko) return q.when_ko + "에 알려 드릴게요: " + title + ".";
+        return "OK, I'll remind you " + q.when_en + ": " + title + ".";
     }
     if (q.tool == "add_calendar_event") {
         const int day = personal::dayFrom(a["date"].str());

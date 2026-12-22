@@ -51,7 +51,6 @@ static void timers() {
     // Left to the model
     IS("set a timer", "-");
     IS("How do I set a timer in Python?", "-");
-    IS("Remind me in an hour and a half to check the oven", "-");
     IS("타이머 어떻게 써?", "-");
 }
 
@@ -267,6 +266,79 @@ static void calendarAnswers() {
     CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), no) == "OK, nothing was changed.");
 }
 
+#define REMIND(title, date, time) "add_reminder {\"title\":\"" title "\",\"date\":\"" date "\",\"time\":\"" time "\"}"
+
+static void reminders() {   // (Tuesday 2026-12-22, 10:00)
+    ON("Remind me to call Mom at 5", REMIND("Call Mom", "2026-12-22", "17:00"));
+    ON("remind me at 5pm to call Mom", REMIND("Call Mom", "2026-12-22", "17:00"));
+    ON("Remind me tomorrow at 9 to take my medicine", REMIND("Take my medicine", "2026-12-23", "09:00"));
+    ON("remind me to take out the trash tomorrow morning", REMIND("Take out the trash", "2026-12-23", "09:00"));
+    ON("Remind me to buy milk tomorrow", REMIND("Buy milk", "2026-12-23", "09:00"));
+    ON("remind me in 20 minutes to check the oven", REMIND("Check the oven", "2026-12-22", "10:20"));
+    ON("Remind me to check the oven in an hour and a half", REMIND("Check the oven", "2026-12-22", "11:30"));
+    ON("Set a reminder for 5pm to call the bank", REMIND("Call the bank", "2026-12-22", "17:00"));
+    ON("set a reminder to water the plants on Friday at 8 am", REMIND("Water the plants", "2026-12-25", "08:00"));
+    ON("remind me at 8 to call Sam", REMIND("Call Sam", "2026-12-23", "08:00"));   // (8 AM is gone: tomorrow)
+    ON("Remind me about the meeting at 2", REMIND("The meeting", "2026-12-22", "14:00"));
+    ON("Remind me to buy milk", REMIND("Buy milk", "", ""));    // (when? asked)
+    ON("5시에 엄마한테 전화하라고 알려 줘", REMIND("엄마한테 전화하기", "2026-12-22", "17:00"));
+    ON("내일 아침 9시에 약 먹으라고 알려줘", REMIND("약 먹기", "2026-12-23", "09:00"));
+    ON("30분 후에 오븐 확인하라고 알려 줘", REMIND("오븐 확인하기", "2026-12-22", "10:30"));
+    ON("1시간 뒤에 빨래 꺼내라고 알려 줘", REMIND("빨래 꺼내기", "2026-12-22", "11:00"));
+    ON("금요일 오후 3시에 은행 가라고 알려 주세요", REMIND("은행 가기", "2026-12-25", "15:00"));
+    ON("우유 사라고 알려 줘", REMIND("우유 사기", "", ""));
+    ON("내일 저녁 7시 회의 리마인더 설정해 줘", REMIND("회의", "2026-12-23", "19:00"));
+    ON("What are my reminders?", "list_reminders {}");
+    ON("do I have any reminders", "list_reminders {}");
+    ON("리마인더 뭐 있어?", "list_reminders {}");
+    ON("Cancel the milk reminder", "cancel_reminder {\"about\":\"milk\"}");
+    ON("cancel the reminder to call Mom", "cancel_reminder {\"about\":\"call mom\"}");
+    ON("delete my reminder about the meeting", "cancel_reminder {\"about\":\"the meeting\"}");
+    ON("우유 리마인더 취소해 줘", "cancel_reminder {\"about\":\"우유\"}");
+    ON("엄마한테 전화하라는 알림 지워 줘", "cancel_reminder {\"about\":\"엄마한테 전화\"}");
+    ON("cancel all reminders", "-");
+    // Not reminders here: the model's, or someone else's.
+    ON("remind me", "-");
+    ON("remind me at 5", "-");
+    ON("remind me what time it is", "-");
+    ON("Remember to buy milk", "-");
+    ON("set an alarm for 7", "set_alarm {\"time\":\"07:00\",\"repeat\":\"once\",\"label\":\"\"}");
+    ON("날씨 알려 줘", "get_weather {}");
+    ON("내일 일정 알려 줘", LOOK("2026-12-23", "2026-12-23"));
+}
+
+static void reminderAnswers() {
+    const auto ask = [](const char* question) { return *quickCommand(question, tuesday()); };
+    CHECK(quickAnswer("x", ask("What are my reminders?"), {"2030-01-04 17:00 Call Mom\n2030-01-05 09:00 Buy milk\n"}) ==
+          "You have 2 reminders: on Friday, January 4 at 5 PM, Call Mom; on Saturday, January 5 at 9 AM, Buy milk.");
+    CHECK(quickAnswer("x", ask("What are my reminders?"), {"2030-01-04 17:30 Call Mom\n"}) ==
+          "You have one reminder: on Friday, January 4 at 5:30 PM, Call Mom.");
+    CHECK(quickAnswer("x", ask("What are my reminders?"), {""}) == "You don't have any reminders.");
+    CHECK(quickAnswer("리마인더 뭐 있어?", ask("리마인더 뭐 있어?"), {"2030-01-04 17:00 엄마한테 전화하기\n"}) ==
+          "알림이 1개 있어요: 1월 4일 금요일 오후 5시 엄마한테 전화하기.");
+    CHECK(quickAnswer("x", ask("Cancel the milk reminder"), {"canceled:2030-01-05 09:00 Buy milk"}) ==
+          "Canceled the reminder: Buy milk (on Saturday, January 5 at 9 AM).");
+    CHECK(quickAnswer("x", ask("Cancel the milk reminder"), {"none"}) == "I couldn't find a reminder like that.");
+    CHECK(quickAnswer("우유 리마인더 취소해 줘", ask("우유 리마인더 취소해 줘"), {"canceled:2030-01-05 09:00 우유 사기"}) ==
+          "1월 5일 토요일 오전 9시 알림을 취소했어요: 우유 사기.");
+    CHECK(quickAnswer("Remind me to call Mom at 5", ask("Remind me to call Mom at 5"), {"added"}) ==
+          "OK, I'll remind you today at 5 PM: Call Mom.");
+    CHECK(quickAnswer("x", ask("remind me in 20 minutes to check the oven"), {"added"}) ==
+          "OK, I'll remind you in 20 minutes (at 10:20 AM): Check the oven.");
+    CHECK(quickAnswer("x", ask("Remind me to buy milk tomorrow"), {"added"}) ==
+          "OK, I'll remind you tomorrow at 9 AM: Buy milk.");
+    CHECK(quickAnswer("x", ask("set a reminder to water the plants on Friday at 8 am"), {"added"}) ==
+          "OK, I'll remind you on Friday, December 25 at 8 AM: Water the plants.");
+    CHECK(quickAnswer("Remind me to buy milk", ask("Remind me to buy milk"), {"when"}) ==
+          "When should I remind you? Say it again with a time, like \u201cat 5\u201d or \u201cin 30 minutes\u201d.");
+    CHECK(quickAnswer("5시에 엄마한테 전화하라고 알려 줘", ask("5시에 엄마한테 전화하라고 알려 줘"), {"added"}) ==
+          "오늘 오후 5시에 알려 드릴게요: 엄마한테 전화하기.");
+    CHECK(quickAnswer("30분 후에 오븐 확인하라고 알려 줘", ask("30분 후에 오븐 확인하라고 알려 줘"), {"added"}) ==
+          "30분 후(오전 10시 30분)에 알려 드릴게요: 오븐 확인하기.");
+    CHECK(quickAnswer("우유 사라고 알려 줘", ask("우유 사라고 알려 줘"), {"when"}) ==
+          "언제 알려 드릴까요? \u201c5시에\u201d나 \u201c30분 후에\u201d처럼 시간을 넣어 다시 말해 주세요.");
+}
+
 static void memoryCommands() {
     IS("Remember my sister's birthday is May 3", R"(remember {"text":"My sister's birthday is May 3"})");
     IS("remember that Sam is allergic to peanuts.", R"(remember {"text":"Sam is allergic to peanuts"})");
@@ -320,6 +392,8 @@ int main() {
     memoryCommands();
     calendarLooks();
     calendarAdds();
+    reminders();
+    reminderAnswers();
     calendarAnswers();
     endings();
     timers();

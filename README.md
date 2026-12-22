@@ -53,6 +53,24 @@ Monday" (next week's), "December 25", "the 30th", "this week", "next week",
 Anything else, or anything more ("add a meeting from 3 to 4", "add milk to my
 shopping list"), goes to the AI.
 
+## Reminders
+
+"Remind me to call Mom at 5", "Remind me tomorrow at 9 to take my medicine",
+"Remind me in 20 minutes to check the oven"; "5시에 엄마한테 전화하라고 알려 줘",
+"30분 후에 오븐 확인하라고 알려 줘". At that minute a notification says
+"Now: Call Mom", with every app closed and the screen locked.
+
+- It asks first (Allow / Don't Allow), then puts a short event in your
+  **Calendar**, marked as one that tells you at its start. You can see, move or
+  delete it there.
+- A day with no time is 9 in the morning; a time already gone today is
+  tomorrow's; with no time at all it asks when.
+- "What are my reminders?" ("리마인더 뭐 있어?") lists those still to come;
+  "Cancel the milk reminder" ("우유 리마인더 취소해 줘") removes that one. It
+  can remove only reminders it added, never your own events.
+- All of this is understood here, without the AI. The AI can add, list and
+  cancel them too, for wordings this doesn't catch.
+
 ## It remembers what you ask it to
 
 "Remember my sister's birthday is May 3", "Remember my car is on level B2",

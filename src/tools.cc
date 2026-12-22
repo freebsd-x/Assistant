@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
@@ -180,6 +181,20 @@ const std::vector<ToolSpec>& toolSpecs() {
         ev.set("reminder_minutes", prop("integer", "Remind this many minutes before; 0 for no reminder."));
         t.push_back({"add_calendar_event", "Add an event to the person's Calendar.",
                      strictObject(std::move(ev), {"title", "date", "start_time", "end_time", "location", "reminder_minutes"})});
+
+        Json rem = Json::object();
+        rem.set("title", prop("string", "What to remind them of, as a short to-do: \"Call Mom\"."));
+        rem.set("date", prop("string", "Date as YYYY-MM-DD."));
+        rem.set("time", prop("string", "When, as 24-hour HH:MM."));
+        t.push_back({"add_reminder", "Remind the person at a time: a notification then, kept as a short event in their "
+                     "Calendar. They're asked first (Allow / Don't Allow).",
+                     strictObject(std::move(rem), {"title", "date", "time"})});
+        t.push_back({"list_reminders", "The reminders set (add_reminder) still to come: one a line, \"YYYY-MM-DD HH:MM what\".",
+                     strictObject(Json::object(), {})});
+        Json cancel = Json::object();
+        cancel.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
+        t.push_back({"cancel_reminder", "Cancel one of the reminders set (only those; not other calendar events). "
+                     "Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
 
         Json days = Json::object();
         days.set("from_date", prop("string", "First day, YYYY-MM-DD."));
@@ -354,6 +369,133 @@ ToolOutput toolAddEvent(const Json& in) {
     auto ack = replyAs<CalendarEvent>(*r);
     if (ack.id_ == 0) return {"Calendar refused the event.", true};
     return {"Event added to the calendar (id " + std::to_string(ack.id_) + ")."};
+}
+
+// A reminder: an event of a quarter of an hour whose notice comes at its start
+// ("Now: Call Mom"), not before it. Without a date and time, "when" (quickAnswer asks).
+void remindAtStart(CalendarEvent& ev) { ev.flags_ |= kCalendarRemindAtStart; }
+
+std::string lower(std::string s);
+
+// The reminders it added (the compositor marks what it adds) still to come, soonest
+// first: this month and the next twelve.
+struct Reminder { uint32_t id; int day, minute; std::string title; };
+std::optional<std::vector<Reminder>> comingReminders() {
+    const std::time_t now = std::time(nullptr);
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    const int today = personal::dayOf(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday), minute_now = lt.tm_hour * 60 + lt.tm_min;
+    std::vector<Reminder> out;
+    int year = lt.tm_year + 1900, month = lt.tm_mon + 1;
+    for (int n = 0, asked = 0; n < 13; ++n) {
+        for (uint32_t page = 0;; ++page) {
+            if (++asked > 2000) return out;
+            CalendarListRequest req{};
+            req.year_ = static_cast<uint16_t>(year);
+            req.month_ = static_cast<uint8_t>(month);
+            req.page_ = page;
+            auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::ListEvents), &req, sizeof(req));
+            if (!r) return std::nullopt;
+            const auto p = replyAs<CalendarEventPage>(*r);
+            if (!p.valid_) break;
+            const uint8_t mine = kCalendarRemindAtStart | kCalendarByAssistant;
+            const int on = personal::dayOf(p.year_, p.month_, p.day_), at = p.hour_ * 60 + p.minute_;
+            if ((p.flags_ & mine) == mine && (on > today || (on == today && at > minute_now)))
+                out.push_back({p.event_id_, on, at, field(p.title_, sizeof(p.title_))});
+            if (page + 1 >= p.total_) break;
+        }
+        if (++month > 12) { month = 1; ++year; }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Reminder& a, const Reminder& b) {
+        return a.day != b.day ? a.day < b.day : a.minute < b.minute;
+    });
+    return out;
+}
+
+std::string reminderLine(const Reminder& r) {
+    char at[8];
+    std::snprintf(at, sizeof(at), "%02d:%02d", r.minute / 60, r.minute % 60);
+    return personal::dayText(r.day) + " " + at + " " + r.title;
+}
+
+// "2026-12-22 17:00 Call Mom" a line; "" for none.
+ToolOutput toolListReminders() {
+    const auto all = comingReminders();
+    if (!all) return {"The Calendar service didn't answer.", true};
+    std::string out;
+    for (const Reminder& r : *all) out += reminderLine(r) + "\n";
+    return {out};
+}
+
+// The one meant by some of its words ("milk", "the call with Mom"; "우유"): the most of
+// them in its title, then the soonest. "canceled:<line>" or "none".
+ToolOutput toolCancelReminder(const Json& in) {
+    const auto all = comingReminders();
+    if (!all) return {"The Calendar service didn't answer.", true};
+    static const std::set<std::string> kSkip = {"the", "a", "an", "my", "to", "for", "about", "of", "reminder", "reminders", "one"};
+    std::vector<std::string> words;
+    std::string w;
+    for (const char c : lower(in["about"].str()) + " ") {
+        if (c == ' ') {
+            if (w.size() >= 2 && !kSkip.count(w)) words.push_back(w);
+            w.clear();
+        } else {
+            w += c;
+        }
+    }
+    const Reminder* best = nullptr;
+    size_t best_n = 0;
+    for (const Reminder& r : *all) {
+        const std::string t = lower(r.title);
+        size_t n = 0;
+        for (const std::string& x : words) {
+            // (Korean: "우유를" is "우유" + a particle: its first two syllables will do.)
+            const std::string stem = static_cast<unsigned char>(x[0]) >= 0xE0 && x.size() > 6 ? x.substr(0, 6) : x;
+            if (t.find(stem) != std::string::npos) ++n;
+        }
+        if (n > best_n) { best = &r; best_n = n; }
+    }
+    if (!best) return {"none"};
+    CalendarChange ch{};
+    ch.id_ = best->id;
+    auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::DeleteEvent), &ch, sizeof(ch));
+    if (!r) return {"The Calendar service didn't answer.", true};
+    if (!replyAs<CalendarSaved>(*r).ok_) return {"Calendar didn't let it be removed.", true};
+    return {"canceled:" + reminderLine(*best)};
+}
+
+ToolOutput toolAddReminder(const Json& in) {
+    const std::string& title = in["title"].str();
+    if (in["date"].str().empty() && in["time"].str().empty()) return {"when"};
+    if (title.empty() || title.size() > 79) return {"title must be a short to-do (under 80 bytes).", true};
+    if (const std::string why = dateProblem(in["date"].str(), std::time(nullptr)); !why.empty()) return {why, true};
+    CalendarEvent ev{};
+    int y, mo, d;
+    if (std::sscanf(in["date"].str().c_str(), "%d-%d-%d", &y, &mo, &d) != 3) return {"The date must be YYYY-MM-DD.", true};
+    if (!parseHourMinute(in["time"].str(), ev.hour_, ev.minute_)) return {"time must be HH:MM (24-hour).", true};
+    struct tm due{};
+    due.tm_year = y - 1900;
+    due.tm_mon = mo - 1;
+    due.tm_mday = d;
+    due.tm_hour = ev.hour_;
+    due.tm_min = ev.minute_;
+    due.tm_isdst = -1;
+    if (std::mktime(&due) <= std::time(nullptr))
+        return {in["date"].str() + " " + in["time"].str() + " is in the past. Ask the person when.", true};
+    ev.year_ = static_cast<uint16_t>(y);
+    ev.month_ = static_cast<uint8_t>(mo);
+    ev.day_ = static_cast<uint8_t>(d);
+    const int end = std::min(ev.hour_ * 60 + ev.minute_ + 15, 23 * 60 + 59);
+    ev.end_hour_ = static_cast<uint8_t>(end / 60);
+    ev.end_minute_ = static_cast<uint8_t>(end % 60);
+    remindAtStart(ev);
+    copyField(ev.title_, sizeof(ev.title_), title);
+    if (!allowed("remind you \u201c" + title + "\u201d on " + in["date"].str() + " at " + in["time"].str() + " (it goes in the calendar)"))
+        return kRefused;
+    auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev));
+    if (!r) return {"The Calendar service didn't answer.", true};
+    if (replyAs<CalendarEvent>(*r).id_ == 0) return {"Calendar refused the reminder.", true};
+    return {"added"};
 }
 
 ToolOutput toolListEvents(const Json& in) {
@@ -701,6 +843,9 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "create_note") return toolCreateNote(input);
     if (name == "search_notes") return toolSearchNotes(input);
     if (name == "add_calendar_event") return toolAddEvent(input);
+    if (name == "add_reminder") return toolAddReminder(input);
+    if (name == "list_reminders") return toolListReminders();
+    if (name == "cancel_reminder") return toolCancelReminder(input);
     if (name == "list_calendar_events") return toolListEvents(input);
     if (name == "open_app") return toolOpenApp(input);
     if (name == "get_volume") return toolGetVolume();
@@ -724,6 +869,9 @@ std::string toolActivity(const std::string& name) {
     if (name == "create_note") return "saving a note";
     if (name == "search_notes") return "searching your notes";
     if (name == "add_calendar_event") return "adding a calendar event";
+    if (name == "add_reminder") return "adding a reminder";
+    if (name == "list_reminders") return "checking your reminders";
+    if (name == "cancel_reminder") return "canceling a reminder";
     if (name == "list_calendar_events") return "looking at your calendar";
     if (name == "open_app") return "opening an app";
     if (name == "get_volume") return "checking the volume";
