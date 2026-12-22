@@ -10,7 +10,8 @@
 # runs one: nothing of it is part of the Assistant, which stays MIT. Each voice
 # is kept loaded (a sentence then takes about a second), one Piper per voice.
 #
-# Voices are the *.onnx files (with their .onnx.json) in ~/.freebsdx-assistant/voices:
+# Voices are the *.onnx files (with their .onnx.json) in voices/ in the Assistant's data
+# folder (~/.local/share/freebsdx/com.freebsdx.assistant/assistant):
 # a Korean one (ko_*) says what has Hangul in it, the first other one the rest.
 #
 # MIT License, (c) 2026 The FreeBSD-X Project.
@@ -27,7 +28,18 @@ import tempfile
 import threading
 
 PORT = int(os.environ.get("FREEBSDX_VOICE_PORT", "5124"))
-VOICES = os.path.expanduser(os.environ.get("FREEBSDX_VOICES", "~/.freebsdx-assistant/voices"))
+
+
+def data_folder():
+    """The Assistant's data folder (shared/app_data.h); the old one until the desktop moves it."""
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    root = xdg if xdg.startswith("/") else os.path.expanduser("~/.local/share")
+    new = os.path.join(root, "freebsdx", "com.freebsdx.assistant", "assistant")
+    old = os.path.expanduser("~/.freebsdx-assistant")
+    return new if os.path.isdir(new) or not os.path.isdir(old) else old
+
+
+VOICES = os.environ.get("FREEBSDX_VOICES") or os.path.join(data_folder(), "voices")
 PIPER = shutil.which("piper") or "/usr/local/bin/piper"
 MAX_TEXT = 2000           # characters in one request
 OUT_RATE = 44100          # what the desktop's sound service plays

@@ -3,11 +3,13 @@
 # setup-local-model), started at login by ~/.config/autostart/freebsdx-local-model.desktop.
 # It listens on 127.0.0.1:8080 only. Once it has loaded, it reads the instructions
 # and tools every Assistant question starts with (the Assistant leaves them in
-# ~/.freebsdx-assistant/local-warmup.json), so the first question doesn't wait for
+# local-warmup.json in its data folder), so the first question doesn't wait for
 # that. One conversation slot, so what it has read is what's reused.
 #
 # MIT License, (c) 2026 The FreeBSD-X Project.
-dir="$HOME/.freebsdx-assistant"
+# Its data folder (shared/app_data.h); ~/.freebsdx-assistant until the desktop has moved it.
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/freebsdx/com.freebsdx.assistant/assistant"
+[ -d "$dir" ] || dir="$HOME/.freebsdx-assistant"
 server="${FREEBSDX_LLAMA_SERVER:-$HOME/.local/opt/llama.cpp-b10975/bin/llama-server}"
 model="${FREEBSDX_LOCAL_MODEL:-$dir/models/qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))

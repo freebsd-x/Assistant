@@ -148,8 +148,9 @@ Changing to a different server starts a new chat; changing only the model or
 key keeps it. A local model that can't use tools still answers, but can't
 check your notes, calendar or weather.
 
-Settings, including keys, are kept in `~/.freebsdx-assistant/settings.json`,
-readable only by you.
+Settings, including keys, are kept in `settings.json` in its data folder,
+`~/.local/share/freebsdx/com.freebsdx.assistant/assistant` (it was `~/.freebsdx-assistant`,
+moved there once by the desktop), readable only by you.
 
 ### A model on this PC (llama.cpp)
 
@@ -163,7 +164,7 @@ sh tools/setup-local-model
 
 It builds llama.cpp (tag b10975, checked against its commit) for this computer's
 CPU into `~/.local/opt/llama.cpp-b10975`, downloads Qwen2.5 1.5B Instruct
-(1.1 GB, checked against its SHA-256) into `~/.freebsdx-assistant/models`, and
+(1.1 GB, checked against its SHA-256) into `models` in its data folder, and
 starts it at each login (`tools/freebsdx-local-model`, from
 `~/.config/autostart/freebsdx-local-model.desktop`). Nothing goes outside your
 home folder, and a step already done is skipped. After a CPU change, run it with
@@ -197,7 +198,7 @@ It needs whisper.cpp and a speech model, once:
 
 ```sh
 sudo pkg install whisper.cpp
-whisper.cpp-download-ggml-model.sh base ~/.freebsdx-assistant   # 142 MB
+whisper.cpp-download-ggml-model.sh base ~/.local/share/freebsdx/com.freebsdx.assistant/assistant   # 142 MB
 ```
 
 `base` is a good start. `small` (466 MB) hears Korean noticeably better but
@@ -237,7 +238,7 @@ Once:
 
 ```sh
 sudo pkg install piper
-mkdir -p ~/.freebsdx-assistant/voices && cd ~/.freebsdx-assistant/voices
+mkdir -p ~/.local/share/freebsdx/com.freebsdx.assistant/assistant/voices && cd ~/.local/share/freebsdx/com.freebsdx.assistant/assistant/voices
 v=https://huggingface.co/rhasspy/piper-voices/resolve/main
 fetch $v/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx \
       $v/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json   # English, 64 MB

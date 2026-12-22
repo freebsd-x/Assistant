@@ -34,7 +34,7 @@ test('speech', executable('speech_test', 'tests/speech_test.cc', 'src/speech.cc'
   dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
 
 # Needs a speech model and a recording, so it isn't run by `meson test`:
-#   build/voice_test ~/.freebsdx-assistant speech.wav "words you said"
+#   build/voice_test ~/.local/share/freebsdx/com.freebsdx.assistant/assistant speech.wav "words you said"
 if whisper_dep.found()
   executable('voice_test', 'tests/voice_test.cc', 'src/voice.cc',
     dependencies : [whisper_dep, dependency('threads')])

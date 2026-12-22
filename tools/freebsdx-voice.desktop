@@ -2,4 +2,4 @@
 Type=Application
 Name=Assistant voice (Piper)
 Comment=Reads the Assistant's answers aloud, at 127.0.0.1:5124
-Exec=sh -c 'exec "$HOME/.local/bin/freebsdx-voice" 2>>"$HOME/.freebsdx-assistant/voice.log"'
+Exec=sh -c 'd="${XDG_DATA_HOME:-$HOME/.local/share}/freebsdx/com.freebsdx.assistant/assistant"; [ -d "$d" ] || d="$HOME/.freebsdx-assistant"; [ -d "$d" ] || exec "$HOME/.local/bin/freebsdx-voice"; exec "$HOME/.local/bin/freebsdx-voice" 2>>"$d/voice.log"'

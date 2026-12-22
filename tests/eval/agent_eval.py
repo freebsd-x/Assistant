@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How well a model does the Assistant's job: each request in cases.json is sent
 the way the Assistant sends it (its instructions and tools, from the request it
-leaves for the model on this PC: ~/.freebsdx-assistant/local-warmup.json), the
+leaves for the model on this PC: local-warmup.json in its data folder), the
 tools it calls get made-up answers, as the real ones would give, and the whole
 exchange is graded: the right tool, the right details, nothing changed that
 wasn't asked for, and the answer saying what it should.
@@ -264,7 +264,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--server", default="http://127.0.0.1:8080/v1")
     ap.add_argument("--model", help="(default: the one in the request file)")
-    ap.add_argument("--request", default=os.path.expanduser("~/.freebsdx-assistant/local-warmup.json"),
+    ap.add_argument("--request", default=os.path.expanduser("~/.local/share/freebsdx/com.freebsdx.assistant/assistant/local-warmup.json"),
                     help="where the Assistant's instructions and tools are read from")
     ap.add_argument("--cases", default=os.path.join(HERE, "cases.json"))
     ap.add_argument("--runs", type=int, default=3, help="times each request is asked (answers vary)")

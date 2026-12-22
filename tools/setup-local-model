@@ -3,7 +3,7 @@
 #   1. builds llama.cpp (tag b10975) for this computer's CPU, into
 #      ~/.local/opt/llama.cpp-b10975 (nothing goes outside your home folder);
 #   2. downloads the model, Qwen2.5 1.5B Instruct (Q4_K_M, 1.1 GB), into
-#      ~/.freebsdx-assistant/models, and checks it is the expected file;
+#      the Assistant's data folder (models/), and checks it is the expected file;
 #   3. installs the start script (~/.local/bin/freebsdx-local-model) and starts it
 #      at each login (~/.config/autostart/freebsdx-local-model.desktop).
 # A step already done is skipped; --rebuild builds llama.cpp again (a new CPU).
@@ -19,7 +19,11 @@ COMMIT=4c9233c034fc450dcf34c7c0988aebe6da5cdf1a
 PREFIX="$HOME/.local/opt/llama.cpp-$TAG"
 MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
 MODEL_SHA256=6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
-MODELS="$HOME/.freebsdx-assistant/models"
+# The Assistant's data folder (shared/app_data.h). Where the desktop hasn't moved the old
+# ~/.freebsdx-assistant yet, that one: a new folder made now would keep it from being moved.
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/freebsdx/com.freebsdx.assistant/assistant"
+[ ! -d "$DATA" ] && [ -d "$HOME/.freebsdx-assistant" ] && DATA="$HOME/.freebsdx-assistant"
+MODELS="$DATA/models"
 MODEL="$MODELS/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -70,8 +74,8 @@ else
 fi
 
 # 2. The model.
-mkdir -p "$MODELS"
-chmod 700 "$HOME/.freebsdx-assistant" "$MODELS"
+(umask 077; mkdir -p "$MODELS")
+chmod 700 "$DATA" "$MODELS"
 if [ ! -f "$MODEL" ]; then
     echo "Downloading the model (1.1 GB)…"
     curl -fL --retry 3 -o "$MODEL.part" "$MODEL_URL"
