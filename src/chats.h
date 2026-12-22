@@ -1,8 +1,8 @@
 #pragma once
 // Conversations kept between runs, in chats.json in the Assistant's folder (0600):
 // the newest kKeep of them. Each keeps what was shown (to put back on screen) and
-// what the server was sent (to carry on where it left off). Kept on this computer
-// only; the person can delete one, or all of them.
+// what the server was sent (to carry on where it left off), but not the text of a
+// file it read. Kept on this computer only; the person can delete one, or all.
 
 #include "json.h"
 #include "servers.h"

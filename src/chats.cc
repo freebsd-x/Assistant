@@ -1,10 +1,38 @@
 #include "chats.h"
 
+#include "tools.h"
+
 #include <algorithm>
 
 namespace assistant {
 
 namespace {
+
+// A file's text isn't kept on disk: only its first line, and a word that it was
+// there (tools.h). In a question it was added to, or a tool's answer: Claude's
+// tool_result and text blocks, or a message's own text.
+Json withoutFileText(const Json& messages) {
+    Json out = Json::array();
+    for (const Json& m : messages.items()) {
+        Json copy = m;
+        if (m.isObject() && m["content"].isString()) {
+            copy.set("content", withoutText(m["content"].str()));
+        } else if (m.isObject() && m["content"].isArray()) {
+            Json blocks = Json::array();
+            for (const Json& b : m["content"].items()) {
+                Json block = b;
+                if (b["type"].str() == "tool_result" && b["content"].isString())
+                    block.set("content", withoutText(b["content"].str()));
+                else if (b["type"].str() == "text" && b["text"].isString())
+                    block.set("text", withoutText(b["text"].str()));
+                blocks.push(std::move(block));
+            }
+            copy.set("content", std::move(blocks));
+        }
+        out.push(std::move(copy));
+    }
+    return out;
+}
 
 const char* protocolName(Protocol p) { return p == Protocol::OpenAi ? "openai" : "anthropic"; }
 
@@ -22,7 +50,7 @@ Json toJson(const Chat& c) {
     j.set("updated", Json(static_cast<double>(c.updated)));
     j.set("server", c.server);
     j.set("protocol", protocolName(c.protocol));
-    j.set("messages", c.messages);
+    j.set("messages", withoutFileText(c.messages));
     j.set("turns", std::move(turns));
     return j;
 }

@@ -20,6 +20,7 @@
 
 #include <xkit/application.h>
 #include <xkit/audio_player.h>
+#include <xkit/file_dialog.h>
 #include <xkit/translator.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
@@ -108,6 +109,8 @@ static std::function<void(bool more)> g_listen;
 static bool g_follow_up = false;        // when what's being said ends, listen for more
 static bool g_listening_more = false;   // this listen is one of those
 static uint64_t g_follow_turn = 0;      // a follow-up on its way is for this turn only
+// A file dropped on the window, from Files (set once the window is built).
+static std::function<void(const std::string& path)> g_dropped;
 static std::function<void()> g_listen_more;   // the cue, then listening (set with g_listen)
 constexpr double kFollowUpWait = 5.0;   // seconds for them to start
 constexpr int kFollowUpPause = 700;     // ms after the answer before listening (the cue is in it)
@@ -316,6 +319,63 @@ int main(int argc, char* argv[]) {
     send_btn->setBackgroundColor(kAccent);
     send_btn->setColor(kWhite);
 
+    // A file added to the next question: chosen in the desktop's file chooser (or
+    // dropped from Files), its text goes with the question. Choosing it is the yes.
+    auto added = std::make_shared<std::optional<FileText>>();
+    auto added_label = std::make_shared<TextWidget>("", 13.0f);
+    added_label->setFlexGrow(1.0f);
+    auto added_row = std::make_shared<FlexRow>();
+    auto remove_btn = std::make_shared<ButtonWidget>("Remove", [added, added_row] {
+        added->reset();
+        added_row->setVisibility(false);
+        added_row->setPadding(0);
+        XApplication::requestFrame();
+    });
+    remove_btn->setPadding(8.0f);
+    remove_btn->setAccessibilityLabel("Remove the added file");
+    added_row->setGap(8.0f);
+    added_row->setPadding(0);   // 12.0f while shown
+    added_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
+    added_row->setBackgroundColor(kPanel);
+    added_row->addChild(added_label);
+    added_row->addChild(remove_btn);
+    added_row->setVisibility(false);
+    auto take_file = [added, added_label, added_row, status, input](FileText t) {
+        if (!t.error.empty()) { status->setText(t.error); return; }
+        added_label->setText("Added to your next question: " + t.shown + " (" + t.size + ")");
+        *added = std::move(t);
+        added_row->setPadding(12.0f);
+        added_row->setVisibility(true);
+        status->setText("");
+        input->focus();
+        XApplication::requestFrame();
+    };
+    auto add_btn = std::make_shared<ButtonWidget>("Add file", [take_file, status] {
+        auto* bus = XApplication::getBus();
+        if (!bus || convo.busy()) return;
+        const bool here = isLocalHost(convo.config().url.host);
+        XFileDialog::pickToOpen(*bus, "Add a file to your question", "", [take_file, status, here](XFileDialog::Picked p) {
+            if (p.cancelled) return;
+            if (!p.fd) {
+                const std::string why = "That file couldn't be opened: " + p.error + ".";
+                XApplication::post([status, why] { status->setText(why); });
+                return;
+            }
+            FileText t = fileText(p.fd.get(), p.path, here);
+            XApplication::post([take_file, t] { take_file(t); });
+        });
+    });
+    add_btn->setPadding(8.0f);
+    add_btn->setAccessibilityLabel("Add a file to your question");
+    g_dropped = [take_file, status](const std::string& path) {
+        if (convo.busy()) return;
+        if (auto fd = XApplication::takeDroppedFile()) {
+            take_file(fileText(fd.get(), path, isLocalHost(convo.config().url.host)));
+        } else {
+            status->setText("That file can't be added from there: use Add file.");
+        }
+    };
+
     // While an answer is being written, Stop is where Send was (and Esc does it too).
     auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] {
         cancelFollowUp();
@@ -354,14 +414,25 @@ int main(int argc, char* argv[]) {
         return true;
     };
 
-    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, speak_start, reading] {
+    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, speak_start, reading, added,
+                 added_row] {
         std::string text = trim(input->text());
         const bool by_voice = std::exchange(g_by_voice, false);
-        if (text.empty() || convo.busy()) return;
+        if ((text.empty() && !added->has_value()) || convo.busy()) return;
         if (!convo.configured()) { status->setText("Choose an AI server first: press Settings."); return; }
+        if (text.empty()) text = "Sum up this file.";
         g_speaker.stop();   // a new question: the last answer has been heard enough
         input->setText("");
-        append("You", text);
+        std::string file;
+        if (added->has_value()) {
+            append("You", text + "\n(Added: " + (*added)->shown + ")");
+            file = (*added)->block;
+            added->reset();
+            added_row->setVisibility(false);
+            added_row->setPadding(0);
+        } else {
+            append("You", text);
+        }
         status->setText("Thinking…");
         send_btn->setVisibility(false);
         stop_btn->setVisibility(true);
@@ -404,7 +475,7 @@ int main(int argc, char* argv[]) {
                     stop_btn->setVisibility(true);
                 }
             },
-        });
+        }, file);
     };
     input->setOnSubmit([send](const std::string&) { send(); });
     send_btn->setOnPressed(send);
@@ -502,6 +573,7 @@ int main(int argc, char* argv[]) {
     input_row->setPadding(12.0f);
     input_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
     input_row->addChild(input);
+    input_row->addChild(add_btn);
 #ifdef ASSISTANT_VOICE
     input_row->addChild(speak_btn);
 #endif
@@ -899,7 +971,7 @@ int main(int argc, char* argv[]) {
     auto root_col = std::make_shared<FlexColumn>();
     root_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // the header's band spans the window
     *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, ask_row,
-                input_row, chats_shown, chats_scroll] {
+                added_row, input_row, chats_shown, chats_scroll] {
         root_col->clearChildren();
         root_col->addChild(header);
         if (*settings_shown) {
@@ -910,6 +982,7 @@ int main(int argc, char* argv[]) {
                                         : std::static_pointer_cast<Widget>(transcript_scroll));
         root_col->addChild(status_row);
         root_col->addChild(ask_row);
+        root_col->addChild(added_row);
         root_col->addChild(input_row);
     };
     if (!apply_settings(false)) {   // nothing usable yet: open Settings
@@ -932,6 +1005,13 @@ int main(int argc, char* argv[]) {
                 else if (what.starts_with("ask:")) answerFromApp(what);   // (Settings' and Clock's answers)
             });
             if (listen_at_start) XApplication::post([] { if (g_listen) g_listen(false); });
+            // A file dragged here from Files: added to the next question.
+            XApplication::setOnDrop("text/uri-list", [](float, float, const std::string& data) {
+                std::string p = data;
+                if (p.starts_with("file://")) p = p.substr(7);
+                while (!p.empty() && (p.back() == '\n' || p.back() == '\r' || p.back() == ' ')) p.pop_back();
+                if (!p.empty() && g_dropped) g_dropped(p);
+            });
             setToolBus(&xbus);
             g_player = std::make_unique<AudioPlayer>(xbus);
             g_speaker.setOutput(

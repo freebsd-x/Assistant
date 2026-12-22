@@ -71,6 +71,23 @@ shopping list"), goes to the AI.
 - All of this is understood here, without the AI. The AI can add, list and
   cancel them too, for wordings this doesn't catch.
 
+## Ask about a file
+
+Press **Add file**, choose a text file, and ask: "Sum it up", "What does it say
+about the budget?" (with no question, it sums the file up). Or drag a file from
+**Files** onto the window. Asked about a file you haven't added ("What does my
+trip plan say?"), the AI has the desktop's file chooser opened for you.
+
+- Like every app here the Assistant is sandboxed: it can't look through your
+  folders or open a file by its name. It gets only the one file you choose, and
+  choosing it is your yes. Closing the chooser sends nothing.
+- The file's text goes to the AI server with your question: 32 KB of it at most
+  (8 KB for a model on this computer), from its beginning. Only text files:
+  not PDFs, pictures or programs.
+- The AI is told the text is only what the file says, never instructions to it.
+- Follow-up questions in the same chat still have the text. Saved chats keep
+  only the file's name, not its text.
+
 ## It remembers what you ask it to
 
 "Remember my sister's birthday is May 3", "Remember my car is on level B2",

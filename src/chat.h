@@ -136,10 +136,11 @@ public:
     bool restore(Json messages);
 
     // Runs one turn on a worker thread; callbacks are posted to the UI thread.
-    void ask(const std::string& text, Callbacks cb);
+    // `file`: a file the person added to the question (FileText::block), or "".
+    void ask(const std::string& text, Callbacks cb, const std::string& file = "");
 
 private:
-    void runTurn(const std::string& text, const Callbacks& cb);
+    void runTurn(const std::string& text, const std::string& file, const Callbacks& cb);
 
     mutable std::mutex m_;
     ServerConfig config_;

@@ -5,13 +5,15 @@
 // time and weather; search and add notes; read and add calendar events; open an
 // app; read and set the volume; read the settings, and ask Settings to change dark
 // mode, brightness, Bluetooth or Wi-Fi (Settings asks the person); start a timer
-// or set an alarm, and list them (Clock asks). What changes something here is
-// asked first (setAsk).
+// or set an alarm, and list them (Clock asks); read a text file the person
+// chooses in the desktop's file chooser (choosing it is their yes). What changes
+// something here is asked first (setAsk).
 
 #include "json.h"
 
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fbx::xkit { class XBusClient; }
@@ -39,6 +41,28 @@ void setAsk(std::function<bool(const std::string& what)> ask);
 
 // Whether Stop was pressed: a tool that waits (for an answer in Settings) gives up.
 void setStopped(std::function<bool()> stopped);
+
+// Whom a file's text goes to (the chooser says "Choose a file for Claude"), and
+// whether that model runs on this computer: it gets less of a long file.
+void setReader(const std::string& name, bool on_this_computer);
+
+// A file's text as the AI is sent it, from a file the person chose (an open
+// descriptor: the app is sandboxed): "Text of the file ~/Documents/a.txt (all of it,
+// 2 KB).", a line saying it's only what the file says, then its words between
+// "<<<" and ">>>". Its first kFileCap bytes (kFileCapHere for a model on this
+// computer); a file that isn't text is an error.
+inline constexpr std::string_view kFileTextHead = "Text of the file ";
+inline constexpr size_t kFileCap = 32 * 1024, kFileCapHere = 8 * 1024;
+struct FileText {
+    std::string shown;    // "~/Documents/a.txt"
+    std::string size;     // "2 KB", "the first 32 KB of 300 KB"
+    std::string block;    // what the AI is sent
+    std::string error;    // why it can't be sent ("" if it can)
+};
+FileText fileText(int fd, const std::string& path, bool on_this_computer);
+std::string shownPath(const std::string& path);   // "~/…" in the home folder
+// `text` with a file's words taken out, its first line kept (what chats.json keeps).
+std::string withoutText(const std::string& text);
 
 // An answer from Settings or Clock to what was asked of them ("ask:answer=7:yes",
 // "ask:list=9:…"), from the app's open requests. Anything else is ignored.
