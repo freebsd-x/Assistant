@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Assistant model on this PC (llama.cpp)
+Comment=The Assistant's local AI model, at 127.0.0.1:8080
+Exec=sh -c 'exec "$HOME/.local/bin/freebsdx-local-model"'

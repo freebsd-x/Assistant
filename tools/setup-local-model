@@ -1,0 +1,100 @@
+#!/bin/sh
+# Sets up the Assistant's model on this PC, for "llama.cpp on this PC" in its Settings:
+#   1. builds llama.cpp (tag b10975) for this computer's CPU, into
+#      ~/.local/opt/llama.cpp-b10975 (nothing goes outside your home folder);
+#   2. downloads the model, Qwen2.5 1.5B Instruct (Q4_K_M, 1.1 GB), into
+#      ~/.freebsdx-assistant/models, and checks it is the expected file;
+#   3. installs the start script (~/.local/bin/freebsdx-local-model) and starts it
+#      at each login (~/.config/autostart/freebsdx-local-model.desktop).
+# A step already done is skipped; --rebuild builds llama.cpp again (a new CPU).
+# Needs git, cmake, ninja and curl:  sudo pkg install git cmake ninja curl
+# Run it yourself, from the Assistant's folder:  sh tools/setup-local-model
+#
+# MIT License, (c) 2026 The FreeBSD-X Project. llama.cpp is MIT licensed; the
+# model is Apache-2.0 (https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
+set -eu
+
+TAG=b10975
+COMMIT=4c9233c034fc450dcf34c7c0988aebe6da5cdf1a
+PREFIX="$HOME/.local/opt/llama.cpp-$TAG"
+MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+MODEL_SHA256=6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
+MODELS="$HOME/.freebsdx-assistant/models"
+MODEL="$MODELS/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+rebuild=0
+for a in "$@"; do
+    case "$a" in
+        --rebuild) rebuild=1 ;;
+        *) echo "usage: $0 [--rebuild]" >&2; exit 2 ;;
+    esac
+done
+
+missing=""
+for t in git cmake ninja curl c++ sha256; do
+    command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+done
+if [ -n "$missing" ]; then
+    echo "Missing:$missing. Install them first:  sudo pkg install git cmake ninja curl" >&2
+    exit 1
+fi
+
+# 1. llama.cpp, for this CPU.
+if [ "$rebuild" = 1 ] || [ ! -x "$PREFIX/bin/llama-server" ]; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/llama-build.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    echo "Getting llama.cpp $TAG…"
+    git -c advice.detachedHead=false clone -q --depth 1 --branch "$TAG" https://github.com/ggml-org/llama.cpp.git "$work/src"
+    got=$(git -C "$work/src" rev-parse HEAD)
+    if [ "$got" != "$COMMIT" ]; then
+        echo "llama.cpp $TAG is commit $got here, not $COMMIT: stopping." >&2
+        exit 1
+    fi
+    echo "Building it for this CPU (a few minutes; the desktop stays usable)…"
+    cmake -S "$work/src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=ON -DGGML_VULKAN=OFF -DGGML_CUDA=OFF -DGGML_CCACHE=OFF \
+        -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+        -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DCMAKE_INSTALL_PREFIX="$PREFIX" >"$work/cmake.log" 2>&1 ||
+        { tail -20 "$work/cmake.log" >&2; exit 1; }
+    jobs=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 4) / 2 ))
+    [ "$jobs" -ge 1 ] || jobs=1
+    nice -n 19 ninja -C "$work/build" -j "$jobs" llama-server >"$work/build.log" 2>&1 ||
+        { tail -20 "$work/build.log" >&2; exit 1; }
+    mkdir -p "$PREFIX/bin"
+    install -m 755 "$work/build/bin/llama-server" "$PREFIX/bin/llama-server"
+    echo "Built: $PREFIX/bin/llama-server"
+else
+    echo "llama.cpp is built already ($PREFIX); --rebuild builds it again."
+fi
+
+# 2. The model.
+mkdir -p "$MODELS"
+chmod 700 "$HOME/.freebsdx-assistant" "$MODELS"
+if [ ! -f "$MODEL" ]; then
+    echo "Downloading the model (1.1 GB)…"
+    curl -fL --retry 3 -o "$MODEL.part" "$MODEL_URL"
+    sum=$(sha256 -q "$MODEL.part")
+    if [ "$sum" != "$MODEL_SHA256" ]; then
+        rm -f "$MODEL.part"
+        echo "The downloaded model isn't the expected file (sha256 $sum): removed." >&2
+        exit 1
+    fi
+    mv "$MODEL.part" "$MODEL"
+    echo "Model: $MODEL"
+else
+    echo "The model is there already ($MODEL)."
+fi
+
+# 3. Started at login.
+mkdir -p "$HOME/.local/bin" "$HOME/.config/autostart"
+install -m 755 "$HERE/freebsdx-local-model" "$HOME/.local/bin/freebsdx-local-model"
+install -m 644 "$HERE/freebsdx-local-model.desktop" "$HOME/.config/autostart/freebsdx-local-model.desktop"
+if [ -f "$HOME/.config/autostart/llama-server.desktop" ]; then
+    rm -f "$HOME/.config/autostart/llama-server.desktop"   # (the older name: not started twice)
+fi
+echo
+echo "Done. It starts at your next login; to start it now:"
+echo "  $HOME/.local/bin/freebsdx-local-model >/dev/null 2>&1 &"
+echo "Then choose \"llama.cpp on this PC\" in the Assistant's Settings."

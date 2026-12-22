@@ -151,6 +151,33 @@ check your notes, calendar or weather.
 Settings, including keys, are kept in `~/.freebsdx-assistant/settings.json`,
 readable only by you.
 
+### A model on this PC (llama.cpp)
+
+llama.cpp isn't part of the desktop's build: it's a separate program the
+Assistant talks to at `127.0.0.1:8080`, like any other server. To set it up:
+
+```sh
+sudo pkg install git cmake ninja curl
+sh tools/setup-local-model
+```
+
+It builds llama.cpp (tag b10975, checked against its commit) for this computer's
+CPU into `~/.local/opt/llama.cpp-b10975`, downloads Qwen2.5 1.5B Instruct
+(1.1 GB, checked against its SHA-256) into `~/.freebsdx-assistant/models`, and
+starts it at each login (`tools/freebsdx-local-model`, from
+`~/.config/autostart/freebsdx-local-model.desktop`). Nothing goes outside your
+home folder, and a step already done is skipped. After a CPU change, run it with
+`--rebuild`. Then choose **llama.cpp on this PC** in Settings.
+
+At login the model reads the instructions and tools every question starts with
+(the Assistant leaves them in `local-warmup.json`), so the first question
+doesn't wait for that. It answers more slowly than a cloud model and less
+well; a file sent to it is cut at 8 KB to fit its 8K-token context.
+
+To remove it: delete `~/.config/autostart/freebsdx-local-model.desktop`,
+`~/.local/bin/freebsdx-local-model`, `~/.local/opt/llama.cpp-b10975` and the
+model file.
+
 ## Voice
 
 Press **Speak** and talk. When you pause for a little over a second it stops
