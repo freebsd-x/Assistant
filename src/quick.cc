@@ -648,6 +648,83 @@ std::optional<QuickCommand> calendarAdd(const std::string& question, const std::
     return q;
 }
 
+// ── What to remember (memory.h) ──────────────────────────────────────────────
+
+// The words as they were written ("Sam", not "sam"), found in the question again:
+// as normal() changed it, but for the case.
+std::string asWritten(const std::string& original, const std::string& lower) {
+    std::string o;
+    for (size_t i = 0; i < original.size(); ++i) {
+        char c = original[i];
+        if (original.compare(i, 3, "\u2019") == 0) { o += '\''; i += 2; continue; }
+        if (c == '-' || c == '\t' || c == '\n' || c == '\r') c = ' ';
+        if (c == ' ' && (o.empty() || o.back() == ' ')) continue;
+        o += c;
+    }
+    std::string low = o;
+    for (char& c : low) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    const auto at = low.find(lower);
+    return at == std::string::npos ? lower : o.substr(at, lower.size());
+}
+
+// "Remember my sister's birthday is May 3", "내 차는 B2에 있어 기억해 줘"; "forget my
+// parking spot", "주차 위치 잊어버려"; "forget everything", "다 잊어"; "what do you
+// remember?", "뭐 기억하고 있어?". (Not "remember to …": a reminder, the model's;
+// "내 생일 기억해?" is a question.)
+std::optional<QuickCommand> memoryCommand(const std::string& s, const std::string& original) {
+    static const regex en_list(
+        "^(?:what do you (?:remember|know)(?: about me)?|what (?:have i|did i) (?:asked|ask|told|tell) you to remember|"
+        "what (?:are|were) you (?:asked|told) to remember|(?:show|list|tell)(?: me)? (?:what you remember|everything you remember|your memories))$");
+    static const regex ko_list(
+        "^(?:(?:나에 ?대해|나에 ?대해서|내 ?대해) )?(?:뭐|뭘|무엇을) (?:기억하고 ?있어|기억하고 ?있어요|기억하고 ?있니|기억해|알고 ?있어|기억하니)$|"
+        "^기억하(?:고 ?있는|는) (?:거|것)(?: 다| 전부)?(?: (?:알려 ?줘|보여 ?줘|말해 ?줘|알려 ?주세요|보여 ?주세요))?$");
+    static const regex en_all("^forget (?:everything|all of it|all that|it all|all|everything you remember|everything i told you|what i told you)$");
+    static const regex ko_all("^(?:기억한 ?(?:거|것) )?(?:다|전부|모두|싹 ?다) (?:잊어|잊어버려|잊어 ?줘|잊어버려 ?줘|잊어 ?주세요|지워 ?줘)$");
+    static const regex en_forget("^forget (?:about |that )?(.+)$");
+    static const regex ko_forget("^(.+?) ?(?:잊어|잊어버려|잊어 ?줘|잊어버려 ?줘|잊어 ?주세요|잊어버려 ?주세요|기억에서 지워 ?줘)$");
+    static const regex en_remember("^(?:remember|don't forget|do not forget) (?:that )?(.+)$");
+    static const regex en_not("^(?:to|me|this|that|it|when|where|what|how|who|why|if)(?: |$)");
+    static const regex ko_remember1("^(.+?) ?(?:기억해|기억해 ?둬|기억해 ?놔|기억해 ?놓아)(?: ?(?:줘|주세요|줄래|줄래요))?$");
+    static const regex ko_remember2("^기억해(?: ?(?:줘|주세요|둬))? (.+)$");
+    static const regex ko_remember3("^(.+?) ?잊지 ?(?:마|마요|마세요|말아 ?줘|말아 ?주세요)$");
+    static const regex ko_quoted("(?: ?(?:이라고|라고|라는 걸|라는 것을|라는 거))$");
+    static const regex ko_not("^(?:뭐|뭘|무엇을|이거|그거|이것|그것|나|날|나를|저|저를|이거 ?좀|그거 ?좀)$");
+
+    const auto make = [](const char* tool, const char* key = nullptr, const std::string& value = "") {
+        QuickCommand q;
+        q.tool = tool;
+        if (key) q.args.set(key, value);
+        return q;
+    };
+    if (std::regex_match(s, en_list) || std::regex_match(s, ko_list)) return make("list_memories");
+    if (std::regex_match(s, en_all) || std::regex_match(s, ko_all)) return make("forget_everything");
+    smatch m;
+    if (std::regex_match(s, m, en_forget)) {
+        const std::string about = m[1].str();
+        if (about == "it" || about == "that" || about == "about it" || about == "me") return std::nullopt;
+        return make("forget", "about", about);
+    }
+    if (std::regex_match(s, m, ko_forget)) return make("forget", "about", m[1].str());
+    // Remembering: what they said, not a question about it.
+    std::string trimmed = original;
+    while (!trimmed.empty() && std::string(" .!~\n").find(trimmed.back()) != std::string::npos) trimmed.pop_back();
+    if (!trimmed.empty() && trimmed.back() == '?') return std::nullopt;
+    if (std::regex_match(s, m, en_remember)) {
+        const std::string what = m[1].str();
+        if (std::regex_search(what, en_not)) return std::nullopt;
+        std::string text = asWritten(original, what);
+        if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+        return make("remember", "text", text);
+    }
+    if (std::regex_match(s, m, ko_remember2) || std::regex_match(s, m, ko_remember1) || std::regex_match(s, m, ko_remember3)) {
+        std::string text = std::regex_replace(m[1].str(), ko_quoted, "");
+        while (!text.empty() && (text.back() == ' ' || text.back() == ',')) text.pop_back();
+        if (text.empty() || std::regex_match(text, ko_not)) return std::nullopt;
+        return make("remember", "text", asWritten(original, text));
+    }
+    return std::nullopt;
+}
+
 // "1 hour 30 minutes", "1시간 30분", "30 seconds".
 std::string lengthOf(double minutes, bool ko) {
     const long secs = std::lround(minutes * 60);
@@ -738,7 +815,9 @@ std::string eventsSaid(const QuickCommand& q, const ToolOutput& out, bool ko) {
 
 std::optional<QuickCommand> quickCommand(const std::string& question, std::time_t now) {
     const std::string s = normal(question);
-    if (s.empty() || s.size() > 120) return std::nullopt;
+    if (s.empty() || s.size() > 320) return std::nullopt;
+    if (auto q = memoryCommand(s, question)) return q;
+    if (s.size() > 120) return std::nullopt;
     if (auto q = timer(s)) return q;
     if (auto q = alarm(s)) return q;
     if (auto q = sound(s)) return q;
@@ -830,6 +909,42 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         return v == "on" ? "Bluetooth is on." : "Bluetooth is off.";
     }
     if (q.tool == "list_calendar_events") return eventsSaid(q, out, ko);
+    if (q.tool == "remember") {
+        std::string what = a["text"].str();
+        while (!what.empty() && std::string(".!").find(what.back()) != std::string::npos) what.pop_back();
+        if (out.text == "already") return ko ? "이미 기억하고 있어요." : "I already remember that.";
+        return ko ? "알겠어요, 기억할게요: " + what + "." : "OK, I'll remember that: " + what + ".";
+    }
+    if (q.tool == "forget") {
+        if (out.text.rfind("forgot:", 0) != 0)
+            return ko ? "그것에 대해 기억하고 있는 게 없어요." : "I don't remember anything about that.";
+        std::string what = out.text.substr(7);
+        while (!what.empty() && std::string(".!").find(what.back()) != std::string::npos) what.pop_back();
+        return ko ? "잊었어요: " + what + "." : "OK, I've forgotten that: " + what + ".";
+    }
+    if (q.tool == "forget_everything") {
+        if (out.text == "none") return ko ? "잊을 게 없어요. 기억해 달라고 하신 게 아직 없어요." : "There's nothing to forget: you haven't asked me to remember anything.";
+        return ko ? "기억해 둔 것을 모두 잊었어요." : "OK, I've forgotten everything you asked me to remember.";
+    }
+    if (q.tool == "list_memories") {
+        std::vector<std::string> items;
+        for (size_t at = 0; at < out.text.size();) {
+            size_t nl = out.text.find('\n', at);
+            if (nl == std::string::npos) nl = out.text.size();
+            std::string line = out.text.substr(at, nl - at);
+            at = nl + 1;
+            while (!line.empty() && std::string(".!").find(line.back()) != std::string::npos) line.pop_back();
+            if (!line.empty()) items.push_back(line);
+        }
+        if (items.empty()) return ko ? "아직 기억해 달라고 하신 게 없어요." : "You haven't asked me to remember anything yet.";
+        std::string said = ko ? "기억하고 있는 것: " : "Here's what I remember: ";
+        for (size_t i = 0; i < items.size() && i < 20; ++i) said += (i ? "; " : "") + items[i];
+        said += ".";
+        if (items.size() > 20)
+            said += ko ? " 외 " + std::to_string(items.size() - 20) + "개는 대화 목록(Chats)에서 볼 수 있어요."
+                       : " And " + std::to_string(items.size() - 20) + " more, in Chats.";
+        return said;
+    }
     if (q.tool == "add_calendar_event") {
         const int day = personal::dayFrom(a["date"].str());
         const std::string& start = a["start_time"].str();

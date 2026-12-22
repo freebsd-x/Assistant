@@ -1,5 +1,7 @@
 #include "tools.h"
 
+#include "memory.h"
+
 #include <xkit/application.h>
 #include <xkit/xbus_client.h>
 #include <shared/protocol.h>
@@ -657,6 +659,40 @@ ToolOutput toolListClock() {
     return {"Clock didn't answer.", true};
 }
 
+// What the person asked it to remember (memory.h): only from their own words (the
+// built-in commands), so these aren't among toolSpecs(): the AI can't keep anything.
+// Their answers are for quickAnswer: "new", "already"; "forgot:<what>", "none".
+ToolOutput toolRemember(const Json& in) {
+    const std::string& text = in["text"].str();
+    if (text.size() > kMaxMemoryBytes) return {"That's too long to remember: say it in fewer words.", true};
+    const size_t had = memories().size();
+    if (!rememberThis(text)) return {"It remembers " + std::to_string(kMaxMemories) + " things at most: forget some first (Chats).", true};
+    if (!memoriesSaved()) return {"It couldn't be saved on the disk.", true};
+    return {memories().size() == had ? "already" : "new"};
+}
+
+ToolOutput toolForget(const Json& in) {
+    const auto m = forgetAbout(in["about"].str());
+    if (!m) return {"none"};
+    if (!memoriesSaved()) return {"It couldn't be saved on the disk.", true};
+    return {"forgot:" + m->text};
+}
+
+ToolOutput toolForgetAll() {
+    const size_t n = memories().size();
+    if (!n) return {"none"};
+    if (!allowed("forget everything you asked it to remember (" + std::to_string(n) + (n == 1 ? " thing)" : " things)")))
+        return kRefused;
+    forgetAll();
+    return {"forgot:" + std::to_string(n)};
+}
+
+ToolOutput toolListMemories() {
+    std::string out;
+    for (const Memory& m : memories()) out += m.text + "\n";
+    return {out};
+}
+
 }  // namespace
 
 ToolOutput runTool(const std::string& name, const Json& input) {
@@ -675,6 +711,10 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "set_timer") return toolSetTimer(input);
     if (name == "set_alarm") return toolSetAlarm(input);
     if (name == "list_alarms_and_timers") return toolListClock();
+    if (name == "remember") return toolRemember(input);
+    if (name == "forget") return toolForget(input);
+    if (name == "forget_everything") return toolForgetAll();
+    if (name == "list_memories") return toolListMemories();
     return {"No such tool: " + name, true};
 }
 
@@ -692,6 +732,9 @@ std::string toolActivity(const std::string& name) {
     if (name == "change_setting") return "asking in Settings";
     if (name == "set_timer" || name == "set_alarm") return "asking in Clock";
     if (name == "list_alarms_and_timers") return "checking the Clock";
+    if (name == "remember") return "remembering";
+    if (name == "forget" || name == "forget_everything") return "forgetting";
+    if (name == "list_memories") return "looking at what it remembers";
     return name;
 }
 

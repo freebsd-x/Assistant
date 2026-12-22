@@ -8,6 +8,7 @@
 #include "chat.h"
 #include "chats.h"
 #include "http.h"
+#include "memory.h"
 #include "servers.h"
 #include "speech.h"
 #include "store.h"
@@ -693,6 +694,66 @@ int main(int argc, char* argv[]) {
     };
     *fill_chats = [chats_col, kDim, kWhite, kPanel, open_chat, fill_chats, save_chats, status, clear_transcript] {
         chats_col->clearChildren();
+        const auto heading = [&](const char* text) {
+            auto h = std::make_shared<TextWidget>(text, 15.0f);
+            h->setFontWeight(600);
+            h->setColor(kWhite);
+            chats_col->addChild(h);
+        };
+        // What it was asked to remember (memory.h), each with its own Delete.
+        heading("Remembered");
+        const auto kept = memories();
+        if (kept.empty()) {
+            auto none = std::make_shared<TextWidget>(
+                "Nothing yet. Say \u201cRemember \u2026\u201d (\u201c\u2026 \uae30\uc5b5\ud574 \uc918\u201d) and it's kept here, on this computer only.", 13.0f);
+            none->setColor(kDim);
+            chats_col->addChild(none);
+        }
+        for (const Memory& m : kept) {
+            auto text = std::make_shared<TextWidget>(m.text, 14.0f);
+            text->setColor(kWhite);
+            auto when = std::make_shared<TextWidget>(m.added, 12.0f);
+            when->setColor(kDim);
+            auto grow = std::make_shared<Spacer>(1, 1);
+            grow->setFlexGrow(1.0f);
+            auto del = std::make_shared<ButtonWidget>("Forget", [id = m.id, fill_chats, status] {
+                if (!forgetMemory(id) || !memoriesSaved()) status->setText("Couldn't save what it remembers.");
+                (*fill_chats)();
+            });
+            del->setPadding(8.0f);
+            del->setAccessibilityLabel("Forget: " + m.text);
+            auto note = std::make_shared<FlexRow>();   // (as a chat's line: across, on the panel)
+            note->setGap(8.0f);
+            note->setPadding(8.0f);
+            note->setCrossAxisAlignment(CrossAxisAlignment::Center);
+            note->setBackgroundColor(kPanel);
+            note->setFlexGrow(1.0f);
+            note->addChild(text);
+            note->addChild(grow);
+            note->addChild(when);
+            auto line = std::make_shared<FlexRow>();
+            line->setGap(6.0f);
+            line->setCrossAxisAlignment(CrossAxisAlignment::Center);
+            line->addChild(note);
+            line->addChild(del);
+            chats_col->addChild(line);
+        }
+        if (kept.size() > 1) {
+            auto all = std::make_shared<ButtonWidget>("Forget everything", [fill_chats, status] {
+                forgetAll();
+                if (!memoriesSaved()) status->setText("Couldn't save what it remembers.");
+                (*fill_chats)();
+            });
+            all->setPadding(6.0f);
+            auto row_all = std::make_shared<FlexRow>();
+            auto grow = std::make_shared<Spacer>(1, 1);
+            grow->setFlexGrow(1.0f);
+            row_all->addChild(grow);
+            row_all->addChild(all);
+            chats_col->addChild(row_all);
+        }
+        chats_col->addChild(std::make_shared<Spacer>(1, 8));
+        heading("Chats");
         if (chats.chats().empty()) {
             auto none = std::make_shared<TextWidget>("No chats yet. They're kept here, on this computer only.", 13.0f);
             none->setColor(kDim);

@@ -3,6 +3,7 @@
 #include <ctime>
 
 #include "http.h"
+#include "memory.h"
 #include "quick.h"
 #include "store.h"
 
@@ -31,7 +32,10 @@ constexpr const char* kSystemPrompt =
     "Before adding a calendar event, make sure you know the date and time; ask if the "
     "person didn't say. After a "
     "tool changes something, say in one line what was done. If no tool can do what was "
-    "asked, say so instead of guessing.";
+    "asked, say so instead of guessing. A message may also end with things the person asked "
+    "you to remember earlier: use them when they answer the question. You can't keep "
+    "anything yourself: if they ask you to remember something, tell them to say "
+    "\"Remember\" and then it (in Korean, end with \"기억해 줘\").";
 
 // The instructions for `c`: with the name the person gave it, if they did.
 std::string systemPrompt(const ServerConfig& c) {
@@ -469,6 +473,9 @@ void Conversation::runTurn(const std::string& text, const Callbacks& cb) {
         }
         if (!out.error) question += "\n\n" + quickNote(*q, out);
     }
+    // What they asked it to remember that shares words with the question; the rest
+    // stays here (memory.h).
+    if (const std::string note = memoryNote(relevantMemories(text)); !note.empty()) question += "\n\n" + note;
     messages.push(obj({{"role", "user"}, {"content", question}}));
     std::string partial;   // this answer's words so far
     const auto stopped = [&] {

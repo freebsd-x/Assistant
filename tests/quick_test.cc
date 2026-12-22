@@ -267,7 +267,57 @@ static void calendarAnswers() {
     CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), no) == "OK, nothing was changed.");
 }
 
+static void memoryCommands() {
+    IS("Remember my sister's birthday is May 3", R"(remember {"text":"My sister's birthday is May 3"})");
+    IS("remember that Sam is allergic to peanuts.", R"(remember {"text":"Sam is allergic to peanuts"})");
+    IS("Don't forget my locker is 42", R"(remember {"text":"My locker is 42"})");
+    IS("Remember my car is on level B2", R"(remember {"text":"My car is on level B2"})");
+    IS("내 차는 B2에 있어 기억해 줘", R"(remember {"text":"내 차는 B2에 있어"})");
+    IS("엄마 생일은 3월 15일이라고 기억해", R"(remember {"text":"엄마 생일은 3월 15일"})");
+    IS("기억해 줘 회의실 비밀번호는 4321", R"(remember {"text":"회의실 비밀번호는 4321"})");
+    IS("우산은 현관에 있다는 거 잊지 마", R"(remember {"text":"우산은 현관에 있다는 거"})");
+    IS("What do you remember about me?", "list_memories");
+    IS("what have I told you to remember", "list_memories");
+    IS("뭐 기억하고 있어?", "list_memories");
+    IS("뭐 기억해?", "list_memories");
+    IS("기억하는 거 다 알려줘", "list_memories");
+    IS("forget my parking spot", R"(forget {"about":"my parking spot"})");
+    IS("주차 위치 잊어버려", R"(forget {"about":"주차 위치"})");
+    IS("forget everything", "forget_everything");
+    IS("다 잊어버려", "forget_everything");
+    // Not to remember: a reminder, a question, or nothing said.
+    IS("Remember to buy milk", "-");
+    IS("Do you remember my birthday?", "-");
+    IS("Remember my birthday?", "-");
+    IS("내 생일 기억해?", "-");
+    IS("remember", "-");
+    IS("remember this", "-");
+    IS("이거 기억해 줘", "-");
+    IS("Forget it", "-");
+    IS("forget about it", "-");
+
+    QuickCommand r = *quickCommand("Remember my locker is 42.");
+    CHECK(quickAnswer("Remember my locker is 42.", r, {"new"}) == "OK, I'll remember that: My locker is 42.");
+    CHECK(quickAnswer("Remember my locker is 42.", r, {"already"}) == "I already remember that.");
+    QuickCommand rk = *quickCommand("내 사물함은 42번 기억해 줘");
+    CHECK(quickAnswer("내 사물함은 42번 기억해 줘", rk, {"new"}) == "알겠어요, 기억할게요: 내 사물함은 42번.");
+    QuickCommand f = *quickCommand("forget my locker");
+    CHECK(quickAnswer("forget my locker", f, {"forgot:My locker is 42"}) == "OK, I've forgotten that: My locker is 42.");
+    CHECK(quickAnswer("forget my locker", f, {"none"}) == "I don't remember anything about that.");
+    QuickCommand l = *quickCommand("What do you remember?");
+    CHECK(quickAnswer("What do you remember?", l, {""}) == "You haven't asked me to remember anything yet.");
+    CHECK(quickAnswer("What do you remember?", l, {"My locker is 42\nSam likes tea.\n"}) ==
+          "Here's what I remember: My locker is 42; Sam likes tea.");
+    QuickCommand lk = *quickCommand("뭐 기억하고 있어?");
+    CHECK(quickAnswer("뭐 기억하고 있어?", lk, {"내 차는 B2에 있어\n"}) == "기억하고 있는 것: 내 차는 B2에 있어.");
+    QuickCommand all = *quickCommand("forget everything");
+    CHECK(quickAnswer("forget everything", all, {"forgot:3"}) == "OK, I've forgotten everything you asked me to remember.");
+    CHECK(quickAnswer("forget everything", all, {"The person said no, so nothing was changed. Don't try it another way."}) ==
+          "OK, nothing was changed.");
+}
+
 int main() {
+    memoryCommands();
     calendarLooks();
     calendarAdds();
     calendarAnswers();

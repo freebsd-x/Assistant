@@ -53,6 +53,27 @@ Monday" (next week's), "December 25", "the 30th", "this week", "next week",
 Anything else, or anything more ("add a meeting from 3 to 4", "add milk to my
 shopping list"), goes to the AI.
 
+## It remembers what you ask it to
+
+"Remember my sister's birthday is May 3", "Remember my car is on level B2",
+"내 차 번호는 12가 3456 기억해 줘". Later, "When is my sister's birthday?" or
+"내 차 번호 뭐였지?" is answered with it.
+
+- **Only what you say to remember is kept**, in its private folder
+  (`memories.json`, readable by you alone), on this computer. The AI can't add
+  to it. If you ask it to remember something another way, it tells you to say
+  "Remember…".
+- **Only what fits the question is sent.** A note goes with a question only
+  when they share words ("locker" in both), at most five, so a cloud AI never
+  sees the whole list.
+- **You can see and forget everything:** "What do you remember?" ("뭐 기억하고
+  있어?") lists it, "Forget my locker" ("주차 위치 잊어버려") forgets the one
+  meant, and the **Chats** panel shows each with its own **Forget**. "Forget
+  everything" ("다 잊어버려") asks first. A note sent with an earlier question
+  stays in that saved chat until the chat is deleted.
+- "Remember to buy milk" is a reminder, not something to keep, so it goes to
+  the AI. "Do you remember my birthday?" is a question.
+
 ## Give it a name
 
 In **Settings**, **Name** is what you call it: "Jarvis", "비서", anything up to
@@ -205,6 +226,7 @@ PKG_CONFIG_PATH=$R/out/meson-uninstalled meson setup build \
 | `src/http.cc` | POSTs over a socket the compositor opens (the app is sandboxed) |
 | `src/tools.cc` | what the AI may do here: time, weather, notes, calendar, apps, volume |
 | `src/quick.cc` | everyday requests understood without the AI, and their answers |
+| `src/memory.cc` | what it was asked to remember, and which of it goes with a question |
 | `src/voice.cc` | recording (from the desktop's microphone) and whisper.cpp |
 | `src/endpoint.h` | when listening stops by itself: speech, then a pause |
 | `src/store.cc` | the private folder |
