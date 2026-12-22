@@ -1,5 +1,5 @@
 #pragma once
-// The Assistant's private folder, ~/.freebsdx-assistant (0700). The app is
+// The Assistant's private folder, the Assistant's data folder (shared/app_data.h) (0700). The app is
 // sandboxed: openStore() runs before the sandbox starts, and afterwards this
 // folder is the one place on disk it can reach.
 

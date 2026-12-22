@@ -1,4 +1,5 @@
 #include "store.h"
+#include "shared/app_data.h"
 
 #include <xserver/unique_fd.h>
 
@@ -19,8 +20,7 @@ int g_store = -1;
 }
 
 void openStore() {
-    const char* home = std::getenv("HOME");
-    const std::string root = std::string(home ? home : "/tmp") + "/.freebsdx-assistant";
+    const std::string root = fbx::shared::appdata::data("com.freebsdx.assistant", "assistant");   // (was ~/.freebsdx-assistant)
     (void)::mkdir(root.c_str(), 0700);
     (void)::chmod(root.c_str(), 0700);
     g_store = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
