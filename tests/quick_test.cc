@@ -266,6 +266,8 @@ static void calendarAnswers() {
     CHECK(quickAnswer("Add dentist Friday at 3", ask("Add dentist Friday at 3"), no) == "OK, nothing was changed.");
 }
 
+#define SNOOZE(about, minutes) "snooze_reminder {\"about\":\"" about "\",\"minutes\":" minutes "}"
+#define MOVE(about, date, time) "move_reminder {\"about\":\"" about "\",\"date\":\"" date "\",\"time\":\"" time "\"}"
 #define REMIND(title, date, time) "add_reminder {\"title\":\"" title "\",\"date\":\"" date "\",\"time\":\"" time "\"}"
 
 static void reminders() {   // (Tuesday 2026-12-22, 10:00)
@@ -297,6 +299,25 @@ static void reminders() {   // (Tuesday 2026-12-22, 10:00)
     ON("우유 리마인더 취소해 줘", "cancel_reminder {\"about\":\"우유\"}");
     ON("엄마한테 전화하라는 알림 지워 줘", "cancel_reminder {\"about\":\"엄마한테 전화\"}");
     ON("cancel all reminders", "-");
+    // Snoozed: the one that just went off unless one is named; 10 minutes unless said.
+    ON("Snooze", SNOOZE("", "10"));
+    ON("snooze that for 5 minutes", SNOOZE("", "5"));
+    ON("Snooze it for half an hour", SNOOZE("", "30"));
+    ON("snooze the milk reminder", SNOOZE("milk", "10"));
+    ON("Remind me again in 15 minutes", SNOOZE("", "15"));
+    ON("remind me later", SNOOZE("", "10"));
+    ON("10분 뒤에 다시 알려 줘", SNOOZE("", "10"));
+    ON("다시 알려 줘", SNOOZE("", "10"));
+    ON("그 알림 30분 미뤄 줘", SNOOZE("", "30"));
+    ON("우유 알림 1시간 뒤에 다시 알려 주세요", SNOOZE("우유", "60"));
+    // Moved: a day or a time; what isn't said stays.
+    ON("Move the milk reminder to 5 pm", MOVE("milk", "", "17:00"));
+    ON("move my milk reminder to tomorrow", MOVE("milk", "2026-12-23", ""));
+    ON("Change the reminder to call Mom to tomorrow at 9", MOVE("call mom", "2026-12-23", "09:00"));
+    ON("push the dentist reminder to Friday at 3 pm", MOVE("dentist", "2026-12-25", "15:00"));
+    ON("우유 알림 내일 오후 3시로 옮겨 줘", MOVE("우유", "2026-12-23", "15:00"));
+    ON("엄마한테 전화하라는 알림 금요일로 바꿔 줘", MOVE("엄마한테 전화", "2026-12-25", ""));
+    ON("move the milk reminder to the kitchen list", "-");
     // Not reminders here: the model's, or someone else's.
     ON("remind me", "-");
     ON("remind me at 5", "-");
@@ -321,6 +342,18 @@ static void reminderAnswers() {
     CHECK(quickAnswer("x", ask("Cancel the milk reminder"), {"none"}) == "I couldn't find a reminder like that.");
     CHECK(quickAnswer("우유 리마인더 취소해 줘", ask("우유 리마인더 취소해 줘"), {"canceled:2030-01-05 09:00 우유 사기"}) ==
           "1월 5일 토요일 오전 9시 알림을 취소했어요: 우유 사기.");
+    CHECK(quickAnswer("x", ask("Snooze"), {"snoozed:2030-01-05 10:10 Buy milk"}) ==
+          "OK, I'll remind you on Saturday, January 5 at 10:10 AM instead: Buy milk.");
+    CHECK(quickAnswer("x", ask("Snooze"), {"none"}) == "No reminder went off in the last hour. Say which one.");
+    CHECK(quickAnswer("x", ask("snooze the milk reminder"), {"none"}) == "I couldn't find a reminder like that.");
+    CHECK(quickAnswer("10분 뒤에 다시 알려 줘", ask("10분 뒤에 다시 알려 줘"), {"snoozed:2030-01-05 10:10 우유 사기"}) ==
+          "1월 5일 토요일 오전 10시 10분에 다시 알려 드릴게요: 우유 사기.");
+    CHECK(quickAnswer("x", ask("Move the milk reminder to 5 pm"), {"moved:2030-01-05 17:00 Buy milk"}) ==
+          "OK, I'll remind you on Saturday, January 5 at 5 PM instead: Buy milk.");
+    CHECK(quickAnswer("x", ask("Move the milk reminder to 5 pm"), {"The person said no, so nothing was changed."}) ==
+          "OK, nothing was changed.");
+    CHECK(quickAnswer("x", ask("Move the milk reminder to 5 pm"), {"2026-12-22 08:00 is in the past. Ask the person when.", true}) ==
+          "That time has already gone by. When should I remind you?");
     CHECK(quickAnswer("Remind me to call Mom at 5", ask("Remind me to call Mom at 5"), {"added"}) ==
           "OK, I'll remind you today at 5 PM: Call Mom.");
     CHECK(quickAnswer("x", ask("remind me in 20 minutes to check the oven"), {"added"}) ==

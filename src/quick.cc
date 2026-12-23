@@ -966,6 +966,72 @@ std::optional<QuickCommand> reminderCancel(const std::string& s) {
     return q;
 }
 
+// "Snooze that for 10 minutes", "Snooze the milk reminder", "Remind me again in 5
+// minutes"; "10분 뒤에 다시 알려 줘", "우유 알림 30분 미뤄 줘". No words: the one that
+// just went off. No time: 10 minutes.
+std::optional<QuickCommand> reminderSnooze(const std::string& s) {
+    static const regex en_snooze("^snooze(?: it| that| this| the reminder| (?:the |my )?(.+?) reminder)?(?: (?:for|by) (.+))?$");
+    static const regex en_again("^remind me (?:again|later)(?: in (.+))?$");
+    static const regex ko("^(?:(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? )?(?:(\\d+ ?시간(?: ?반| ?\\d+ ?분)?|\\d+ ?분|반 ?시간) ?(?:후에?|뒤에?|있다가|이따가?|더)? ?)?"
+                          "(?:다시 알려|다시 말해|미뤄|연기해|스누즈해) ?(?:줘|줘요|주세요|줄래)$");
+    smatch m;
+    std::string about, length;
+    if (std::regex_match(s, m, en_snooze) || std::regex_match(s, m, ko)) {
+        about = m[1].str();
+        length = m[2].str();
+    } else if (std::regex_match(s, m, en_again)) {
+        length = m[1].str();
+    } else {
+        return std::nullopt;
+    }
+    static const regex just("^(?:그|이|저|방금|아까|방금 그|아까 그|that|this|it)$");
+    if (std::regex_match(about, just)) about.clear();
+    double minutes = 10;
+    if (!length.empty()) {
+        if (length == "반 시간" || length == "반시간") length = "30분";
+        std::optional<double> v = minutesIn(length);
+        if (!v) {
+            static const regex sp(" ");
+            v = minutesIn(std::regex_replace(length, sp, ""));
+        }
+        if (!v || *v < 1 || *v > 24 * 60) return std::nullopt;
+        minutes = std::round(*v);
+    }
+    QuickCommand q;
+    q.tool = "snooze_reminder";
+    q.args.set("about", about);
+    q.args.set("minutes", minutes);
+    return q;
+}
+
+// "Move the milk reminder to 5 pm", "Move my reminder to call Mom to tomorrow at 9";
+// "우유 알림 내일 오후 3시로 옮겨 줘". A day with no time keeps its time; a time with no
+// day keeps its day.
+std::optional<QuickCommand> reminderMove(const std::string& s, int today) {
+    static const regex en1("^(?:move|change|push|reschedule|put)(?: the| my)? (.+?) reminder (?:to|till|until|for) (.+)$");
+    static const regex en2("^(?:move|change|push|reschedule|put)(?: the| my)? reminder (?:about|for|to) (.+?) (?:to|till|until) (.+)$");
+    static const regex ko("^(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? (.+?)(?:으로|로) ?(?:옮겨|바꿔|변경해|미뤄|당겨) ?(?:줘|줘요|주세요|줄래)?$");
+    smatch m;
+    if (!std::regex_match(s, m, en2) && !std::regex_match(s, m, en1) && !std::regex_match(s, m, ko)) return std::nullopt;   // (en2 first: "the reminder to call Mom to 5")
+    std::string about = m[1].str(), when = m[2].str();
+    static const regex ko_said("(?:하라는|으라는|라는|하라고 한|라고 한)$");
+    about = std::regex_replace(about, ko_said, "");
+    tidy(about);
+    if (about.empty()) return std::nullopt;
+    const auto days = takeDays(when, today, false);
+    auto time = takeTime(when, days ? days->part : Days::None);
+    if (!time && days) time = partTime(when, days->part);
+    if (!days && !time) return std::nullopt;
+    tidy(when);
+    if (!when.empty()) return std::nullopt;   // (something else was said: the model reads it)
+    QuickCommand q;
+    q.tool = "move_reminder";
+    q.args.set("about", about);
+    q.args.set("date", days ? personal::dayText(days->from) : std::string());
+    q.args.set("time", time ? hhmm(time->h, time->m) : std::string());
+    return q;
+}
+
 // "today at 5 PM", "tomorrow at 9 AM", "on Friday, December 25 at 8 AM"; "오늘 오후 5시".
 std::string reminderWhen(const std::string& line, bool ko) {
     const int day = personal::dayFrom(line.substr(0, 10)), today = todayOf(std::time(nullptr));
@@ -989,6 +1055,8 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     if (auto q = calendarAdd(s, question, today)) return q;
     if (auto q = reminderList(s)) return q;
     if (auto q = reminderCancel(s)) return q;
+    if (auto q = reminderSnooze(s)) return q;
+    if (auto q = reminderMove(s, today)) return q;
     if (auto q = reminder(s, question, now)) return q;
     return std::nullopt;
 }
@@ -1028,7 +1096,7 @@ ToolOutput runQuick(const QuickCommand& q) {
 
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
-    if (out.error && q.tool == "add_reminder" && out.text.find("in the past") != std::string::npos)
+    if (out.error && (q.tool == "add_reminder" || q.tool == "move_reminder") && out.text.find("in the past") != std::string::npos)
         return ko ? "그 시간은 이미 지났어요. 언제 알려 드릴까요?" : "That time has already gone by. When should I remind you?";
     if (out.error && q.tool == "add_calendar_event" && out.text.find("in the past") != std::string::npos)
         return ko ? "그날은 이미 지났어요. 어느 날인지 다시 말해 주세요." : "That day has already gone by. Which day do you mean?";
@@ -1133,6 +1201,19 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         if (line.size() < 17) return out.text;
         if (ko) return reminderWhen(line, true) + " 알림을 취소했어요: " + line.substr(17) + ".";
         return "Canceled the reminder: " + line.substr(17) + " (" + reminderWhen(line, false) + ").";
+    }
+    if (q.tool == "move_reminder" || q.tool == "snooze_reminder") {
+        const bool moved = q.tool == "move_reminder";
+        const std::string head = moved ? "moved:" : "snoozed:";
+        if (out.text.rfind(head, 0) != 0) {
+            if (!moved && a["about"].str().empty())
+                return ko ? "방금 울린 알림이 없어요. 어떤 알림인지 말해 주세요." : "No reminder went off in the last hour. Say which one.";
+            return ko ? "그런 알림을 찾지 못했어요." : "I couldn't find a reminder like that.";
+        }
+        const std::string line = out.text.substr(head.size());
+        if (line.size() < 17) return out.text;
+        if (ko) return reminderWhen(line, true) + "에 다시 알려 드릴게요: " + line.substr(17) + ".";
+        return "OK, I'll remind you " + reminderWhen(line, false) + " instead: " + line.substr(17) + ".";
     }
     if (q.tool == "add_reminder") {
         if (out.text == "when")

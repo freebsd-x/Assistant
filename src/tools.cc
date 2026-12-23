@@ -7,6 +7,7 @@
 #include <xkit/file_dialog.h>
 #include <xkit/translator.h>
 #include <xkit/xbus_client.h>
+#include <xserver/shared_text.h>
 #include <shared/protocol.h>
 #include <shared/personal_data.h>
 
@@ -16,6 +17,7 @@
 #include <cstdlib>
 #include <thread>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -70,7 +72,8 @@ const ToolOutput kRefused{"The person said no, so nothing was changed. Don't try
 // Sends one request on the UI thread and waits here for its reply payload.
 std::optional<std::vector<uint8_t>> callService(const char* service, uint32_t opcode,
                                                 const void* payload, size_t size,
-                                                std::chrono::milliseconds timeout = std::chrono::seconds(5)) {
+                                                std::chrono::milliseconds timeout = std::chrono::seconds(5),
+                                                const std::string& text = {}) {
     struct Wait {
         std::mutex m;
         std::condition_variable cv;
@@ -79,14 +82,20 @@ std::optional<std::vector<uint8_t>> callService(const char* service, uint32_t op
     };
     auto w = std::make_shared<Wait>();
     std::vector<uint8_t> req(static_cast<const uint8_t*>(payload), static_cast<const uint8_t*>(payload) + size);
-    XApplication::post([w, service, opcode, req = std::move(req)] {
+    XApplication::post([w, service, opcode, req = std::move(req), text] {
         if (!g_xbus) return;
+        // (A whole record that doesn't fit in the message goes beside it.)
+        std::optional<fbx::xserver::UniqueFd> with;
+        if (!text.empty()) {
+            with = fbx::xserver::toShared(text);
+            if (!with->isValid()) return;
+        }
         g_xbus->Call(service, opcode, {req.data(), req.size()}, [w](const XBusMessage& r) {
             std::lock_guard l(w->m);
             w->reply.assign(r.payload_, r.payload_ + sizeof(r.payload_));
             w->done = true;
             w->cv.notify_all();
-        });
+        }, std::move(with));
     });
     std::unique_lock l(w->m);
     if (!w->cv.wait_for(l, timeout, [&] { return w->done; })) return std::nullopt;
@@ -201,6 +210,19 @@ const std::vector<ToolSpec>& toolSpecs() {
         cancel.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
         t.push_back({"cancel_reminder", "Cancel one of the reminders set (only those; not other calendar events). "
                      "Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
+        Json move = Json::object();
+        move.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
+        move.set("date", prop("string", "The new date, YYYY-MM-DD; \"\" keeps its day."));
+        move.set("time", prop("string", "The new time, 24-hour HH:MM; \"\" keeps its time."));
+        t.push_back({"move_reminder", "Move one of the reminders set (only those) to another day or time. They're "
+                     "asked first. Returns \"moved:<it, as it is now>\" or \"none\".",
+                     strictObject(std::move(move), {"about", "date", "time"})});
+        Json snooze = Json::object();
+        snooze.set("about", prop("string", "Words of the reminder meant; \"\" for the one that just went off."));
+        snooze.set("minutes", prop("integer", "How many minutes from now to remind them again; 10 if they don't say."));
+        t.push_back({"snooze_reminder", "Remind the person again in some minutes of a reminder that went off (in the last "
+                     "hour) or is still to come. They're asked first. Returns \"snoozed:<it, as it is now>\" or \"none\".",
+                     strictObject(std::move(snooze), {"about", "minutes"})});
 
         Json days = Json::object();
         days.set("from_date", prop("string", "First day, YYYY-MM-DD."));
@@ -395,10 +417,11 @@ void remindAtStart(CalendarEvent& ev) { ev.flags_ |= kCalendarRemindAtStart; }
 std::string lower(std::string s);
 
 // The reminders it added (the compositor marks what it adds) still to come, soonest
-// first: this month and the next twelve.
+// first: this month and the next twelve. With `back`, also those that went off in
+// that many minutes before now.
 struct Reminder { uint32_t id; int day, minute; std::string title; };
-std::optional<std::vector<Reminder>> comingReminders() {
-    const std::time_t now = std::time(nullptr);
+std::optional<std::vector<Reminder>> comingReminders(int back = 0) {
+    const std::time_t now = std::time(nullptr) - static_cast<std::time_t>(back) * 60;
     struct tm lt{};
     localtime_r(&now, &lt);
     const int today = personal::dayOf(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday), minute_now = lt.tm_hour * 60 + lt.tm_min;
@@ -417,7 +440,7 @@ std::optional<std::vector<Reminder>> comingReminders() {
             if (!p.valid_) break;
             const uint8_t mine = kCalendarRemindAtStart | kCalendarByAssistant;
             const int on = personal::dayOf(p.year_, p.month_, p.day_), at = p.hour_ * 60 + p.minute_;
-            if ((p.flags_ & mine) == mine && (on > today || (on == today && at > minute_now)))
+            if ((p.flags_ & mine) == mine && (on > today || (on == today && at > minute_now - (back ? 1 : 0))))
                 out.push_back({p.event_id_, on, at, field(p.title_, sizeof(p.title_))});
             if (page + 1 >= p.total_) break;
         }
@@ -445,14 +468,12 @@ ToolOutput toolListReminders() {
 }
 
 // The one meant by some of its words ("milk", "the call with Mom"; "우유"): the most of
-// them in its title, then the soonest. "canceled:<line>" or "none".
-ToolOutput toolCancelReminder(const Json& in) {
-    const auto all = comingReminders();
-    if (!all) return {"The Calendar service didn't answer.", true};
+// them in its title, then the soonest. None: nullptr.
+const Reminder* reminderMeant(const std::vector<Reminder>& all, const std::string& about) {
     static const std::set<std::string> kSkip = {"the", "a", "an", "my", "to", "for", "about", "of", "reminder", "reminders", "one"};
     std::vector<std::string> words;
     std::string w;
-    for (const char c : lower(in["about"].str()) + " ") {
+    for (const char c : lower(about) + " ") {
         if (c == ' ') {
             if (w.size() >= 2 && !kSkip.count(w)) words.push_back(w);
             w.clear();
@@ -462,7 +483,7 @@ ToolOutput toolCancelReminder(const Json& in) {
     }
     const Reminder* best = nullptr;
     size_t best_n = 0;
-    for (const Reminder& r : *all) {
+    for (const Reminder& r : all) {
         const std::string t = lower(r.title);
         size_t n = 0;
         for (const std::string& x : words) {
@@ -472,6 +493,14 @@ ToolOutput toolCancelReminder(const Json& in) {
         }
         if (n > best_n) { best = &r; best_n = n; }
     }
+    return best;
+}
+
+// "canceled:<line>" or "none".
+ToolOutput toolCancelReminder(const Json& in) {
+    const auto all = comingReminders();
+    if (!all) return {"The Calendar service didn't answer.", true};
+    const Reminder* best = reminderMeant(*all, in["about"].str());
     if (!best) return {"none"};
     CalendarChange ch{};
     ch.id_ = best->id;
@@ -479,6 +508,91 @@ ToolOutput toolCancelReminder(const Json& in) {
     if (!r) return {"The Calendar service didn't answer.", true};
     if (!replyAs<CalendarSaved>(*r).ok_) return {"Calendar didn't let it be removed.", true};
     return {"canceled:" + reminderLine(*best)};
+}
+
+// Put it on another day or at another time, once the person says yes. Only its time
+// goes: Calendar keeps the rest as it is.
+ToolOutput moveReminder(const Reminder& r, int day, int minute, const std::string& asked, const std::string& done) {
+    if (!allowed(asked)) return kRefused;
+    personal::Event e;
+    e.id = r.id;
+    e.day = day;
+    e.start = minute;
+    e.end = std::min(minute + 15, 23 * 60 + 59);
+    e.title = r.title;
+    e.remind_at_start = true;
+    CalendarChange ch{};
+    ch.id_ = r.id;
+    ch.day_ = r.day;
+    auto res = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::UpdateEvent), &ch, sizeof(ch),
+                           std::chrono::seconds(5), personal::writeAll<personal::Event>({e}));
+    if (!res) return {"The Calendar service didn't answer.", true};
+    if (!replyAs<CalendarSaved>(*res).ok_) return {"Calendar didn't let it be changed.", true};
+    return {done + ":" + reminderLine({r.id, day, minute, r.title})};
+}
+
+std::string clockText(int minute) {
+    char at[8];
+    std::snprintf(at, sizeof(at), "%02d:%02d", minute / 60, minute % 60);
+    return at;
+}
+
+// "moved:<line>" or "none". A day or a time left out stays as it was.
+ToolOutput toolMoveReminder(const Json& in) {
+    const auto all = comingReminders();
+    if (!all) return {"The Calendar service didn't answer.", true};
+    const Reminder* r = reminderMeant(*all, in["about"].str());
+    if (!r) return {"none"};
+    const std::string& date = in["date"].str();
+    const std::string& time = in["time"].str();
+    if (date.empty() && time.empty()) return {"Say the new date or time.", true};
+    int day = r->day, minute = r->minute;
+    if (!date.empty()) {
+        day = personal::dayFrom(date);
+        if (day == personal::kNoDay) return {"The date must be YYYY-MM-DD.", true};
+    }
+    if (!time.empty()) {
+        uint8_t h, m;
+        if (!parseHourMinute(time, h, m)) return {"time must be HH:MM (24-hour).", true};
+        minute = h * 60 + m;
+    }
+    const personal::Date d = personal::dateOf(day);
+    struct tm due{};
+    due.tm_year = d.year - 1900;
+    due.tm_mon = d.month - 1;
+    due.tm_mday = d.day;
+    due.tm_hour = minute / 60;
+    due.tm_min = minute % 60;
+    due.tm_isdst = -1;
+    if (std::mktime(&due) <= std::time(nullptr))
+        return {personal::dayText(day) + " " + clockText(minute) + " is in the past. Ask the person when.", true};
+    if (day == r->day && minute == r->minute) return {"moved:" + reminderLine(*r)};
+    return moveReminder(*r, day, minute,
+                        trf("move the reminder “{0}” to {1} at {2}", {r->title, personal::dayText(day), clockText(minute)}), "moved");
+}
+
+// "snoozed:<line>" or "none". Without words, the one that went off last (in the last hour).
+ToolOutput toolSnoozeReminder(const Json& in) {
+    const double asked = in["minutes"].num(10);
+    if (asked < 1 || asked > 24 * 60) return {"minutes must be from 1 to 1440.", true};
+    const auto all = comingReminders(60);
+    if (!all) return {"The Calendar service didn't answer.", true};
+    const std::time_t now = std::time(nullptr);
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    const int today = personal::dayOf(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday), minute_now = lt.tm_hour * 60 + lt.tm_min;
+    const auto rang = [&](const Reminder& r) { return r.day < today || (r.day == today && r.minute <= minute_now); };
+    const Reminder* r = nullptr;
+    if (!in["about"].str().empty()) r = reminderMeant(*all, in["about"].str());
+    else for (const Reminder& x : *all) if (rang(x)) r = &x;   // (soonest first: the last that rang)
+    if (!r) return {"none"};
+    const std::time_t due = now + static_cast<std::time_t>(std::lround(asked)) * 60 + 59;   // (whole minutes, not sooner)
+    struct tm d{};
+    localtime_r(&due, &d);
+    const int day = personal::dayOf(d.tm_year + 1900, d.tm_mon + 1, d.tm_mday), minute = d.tm_hour * 60 + d.tm_min;
+    return moveReminder(*r, day, minute,
+                        trf("remind you “{0}” again at {1}", {r->title, day == today ? clockText(minute) : personal::dayText(day) + " " + clockText(minute)}),
+                        "snoozed");
 }
 
 ToolOutput toolAddReminder(const Json& in) {
@@ -1067,6 +1181,8 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "add_reminder") return toolAddReminder(input);
     if (name == "list_reminders") return toolListReminders();
     if (name == "cancel_reminder") return toolCancelReminder(input);
+    if (name == "move_reminder") return toolMoveReminder(input);
+    if (name == "snooze_reminder") return toolSnoozeReminder(input);
     if (name == "list_calendar_events") return toolListEvents(input);
     if (name == "open_app") return toolOpenApp(input);
     if (name == "get_volume") return toolGetVolume();
@@ -1095,6 +1211,8 @@ std::string toolActivity(const std::string& name) {
     if (name == "add_reminder") return tr("adding a reminder");
     if (name == "list_reminders") return tr("checking your reminders");
     if (name == "cancel_reminder") return tr("canceling a reminder");
+    if (name == "move_reminder") return tr("moving a reminder");
+    if (name == "snooze_reminder") return tr("snoozing a reminder");
     if (name == "list_calendar_events") return tr("looking at your calendar");
     if (name == "open_app") return tr("opening an app");
     if (name == "get_volume") return tr("checking the volume");

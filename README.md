@@ -68,8 +68,14 @@ shopping list"), goes to the AI.
 - "What are my reminders?" ("리마인더 뭐 있어?") lists those still to come;
   "Cancel the milk reminder" ("우유 리마인더 취소해 줘") removes that one. It
   can remove only reminders it added, never your own events.
+- "Move the milk reminder to 5 pm" ("우유 알림 내일 오후 3시로 옮겨 줘") puts it
+  on another day or at another time; what you don't say stays as it was.
+  "Snooze that for 10 minutes" ("10분 뒤에 다시 알려 줘"), after a reminder goes
+  off, brings it again then (10 minutes if you don't say). Both ask first, and
+  only reminders it added can be moved: Calendar changes only their time, and
+  keeps any notes you gave them there.
 - All of this is understood here, without the AI. The AI can add, list and
-  cancel them too, for wordings this doesn't catch.
+  cancel, move and snooze them too, for wordings this doesn't catch.
 
 ## Ask about a file
 
