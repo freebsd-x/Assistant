@@ -3,6 +3,8 @@
 #include "http.h"
 #include "json.h"
 
+#include <xkit/translator.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -324,10 +326,9 @@ void Speaker::start(const Url& server, Problem problem, Done done) {
             if (u->cancelled) break;
             if (r.status != 200) {
                 if (problem)
-                    problem(r.status == 0 ? "Couldn't read the answer aloud: the voice helper isn't answering ("
-                                                + (r.error.empty() ? std::string("no reply") : r.error)
-                                                + "). The Assistant's README says how to start it."
-                                          : describeHttpError(r, "The voice helper"));
+                    problem(r.status == 0 ? fbx::xkit::trf("Couldn't read the answer aloud: the voice helper isn't answering ({0}). The Assistant's README says how to start it.",
+                                                                  {r.error.empty() ? fbx::xkit::tr("no reply") : r.error})
+                                          : describeHttpError(r, fbx::xkit::tr("The voice helper")));
                 break;
             }
             std::vector<int16_t> samples = samplesFrom(r.body);

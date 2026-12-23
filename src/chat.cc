@@ -103,7 +103,7 @@ Json anthropicRequest(const ServerConfig& c, const char* system, const Json& mes
 
 Reply readAnthropic(const Json& resp) {
     Reply r;
-    if (!resp["content"].isArray()) { r.error = "the answer couldn't be read"; return r; }
+    if (!resp["content"].isArray()) { r.error = fbx::xkit::tr("the answer couldn't be read"); return r; }
     const std::string stop = resp["stop_reason"].str();
     r.refused = stop == "refusal";
     r.cut_off = stop == "max_tokens";
@@ -164,7 +164,7 @@ Reply readOpenAi(const Json& resp) {
     Reply r;
     const Json& choice = resp["choices"][0];
     const Json& msg = choice["message"];
-    if (!msg.isObject()) { r.error = "the answer couldn't be read"; return r; }
+    if (!msg.isObject()) { r.error = fbx::xkit::tr("the answer couldn't be read"); return r; }
     const std::string finish = choice["finish_reason"].str();
     r.cut_off = finish == "length";
     r.refused = finish == "content_filter";
@@ -523,7 +523,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         if (cancelled_) { stopped(); return; }
         if (!r.error.empty()) { status(fbx::xkit::trf("Couldn't reach {0}: {1}", {shownWho(who), r.error})); return; }
         if (r.status == 400 && c.protocol == Protocol::OpenAi && with_tools &&
-            describeHttpError(r, who).find("tool") != std::string::npos) {
+            httpErrorMessage(r).find("tool") != std::string::npos) {
             // A local model that can't use tools: answer without them.
             with_tools = false;
             { std::lock_guard l(m_); tools_unsupported_ = true; }
@@ -531,7 +531,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
             --round;
             continue;
         }
-        if (r.status < 200 || r.status >= 300) { status(describeHttpError(r, who)); return; }
+        if (r.status < 200 || r.status >= 300) { status(describeHttpError(r, shownWho(who))); return; }
 
         if (!stream.error().empty()) { status(fbx::xkit::trf("{0} had a problem: {1}", {shownWho(who), stream.error()})); return; }
         Json resp;

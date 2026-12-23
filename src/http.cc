@@ -1,6 +1,7 @@
 #include "http.h"
 
 #include <xkit/fetch.h>
+#include <xkit/translator.h>
 
 #include <curl/curl.h>
 
@@ -28,11 +29,10 @@ curl_socket_t openBrokered(void* data, curlsocktype, curl_sockaddr*) {
     if (!r.ok()) {
         const std::string where = b->server->host + ":" + std::to_string(b->server->port);
         if (r.status == fbx::shared::FetchStatus::Denied)
-            b->error = "the desktop didn't allow connecting to " + where +
-                       (r.error.empty() ? "" : " (" + r.error + ")") +
-                       ". If you said no by mistake, allow the Assistant's network access in Settings, Privacy.";
+            b->error = fbx::xkit::trf("the desktop didn't allow connecting to {0}{1}. If you said no by mistake, allow the Assistant's network access in Settings, Privacy.",
+                                      {where, r.error.empty() ? "" : " (" + r.error + ")"});
         else
-            b->error = r.error.empty() ? "couldn't connect to " + where : r.error;
+            b->error = r.error.empty() ? fbx::xkit::trf("couldn't connect to {0}", {where}) : r.error;
         return CURL_SOCKET_BAD;
     }
     return r.socket.release();   // curl closes it
@@ -54,6 +54,22 @@ size_t collect(char* ptr, size_t sz, size_t n, Sink* sink) {
         if (status >= 200 && status < 300) (*sink->on_data)(std::string_view(ptr, sz * n));
     }
     return sz * n;
+}
+
+// curl's own words are English: the usual ones are said in the desktop's
+// language, and any other keeps curl's words so it can still be looked up.
+std::string curlText(CURLcode rc) {
+    using fbx::xkit::tr;
+    switch (rc) {
+    case CURLE_COULDNT_CONNECT: return tr("the server isn't answering: it may not be running");
+    case CURLE_OPERATION_TIMEDOUT: return tr("the server took too long to answer");
+    case CURLE_GOT_NOTHING:
+    case CURLE_RECV_ERROR:
+    case CURLE_SEND_ERROR: return tr("the connection broke before the answer came");
+    case CURLE_PEER_FAILED_VERIFICATION: return tr("the server's certificate couldn't be trusted");
+    case CURLE_SSL_CONNECT_ERROR: return tr("a secure connection couldn't be made");
+    default: return fbx::xkit::trf("the connection failed ({0})", {curl_easy_strerror(rc)});
+    }
 }
 
 }  // namespace
@@ -79,7 +95,7 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
                     const std::function<void(std::string_view)>& on_data) {
     HttpResult res;
     CURL* curl = curl_easy_init();
-    if (!curl) { res.error = "couldn't start a connection"; return res; }
+    if (!curl) { res.error = fbx::xkit::tr("couldn't start a connection"); return res; }
 
     Brokered b;
     b.server = &server;
@@ -119,7 +135,7 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
 
     const CURLcode rc = curl_easy_perform(curl);
     if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status);
-    else res.error = b.error.empty() ? curl_easy_strerror(rc) : b.error;
+    else res.error = b.error.empty() ? curlText(rc) : b.error;
 
     curl_slist_free_all(hdrs);
     curl_slist_free_all(resolve);
@@ -127,7 +143,7 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
     return res;
 }
 
-std::string describeHttpError(const HttpResult& r, const std::string& server_name) {
+std::string httpErrorMessage(const HttpResult& r) {
     // Most servers answer {"error": {"message": …}}; some wrap it in a list.
     Json j;
     std::string msg;
@@ -136,16 +152,28 @@ std::string describeHttpError(const HttpResult& r, const std::string& server_nam
         msg = e.isString() ? e.str() : e["message"].str();
     }
     if (msg.size() > 300) msg = msg.substr(0, 300) + "…";
+    return msg;
+}
+
+std::string describeHttpError(const HttpResult& r, const std::string& server_name) {
+    using fbx::xkit::tr;
+    using fbx::xkit::trf;
+    // The server's own words are shown as it wrote them.
+    const std::string msg = httpErrorMessage(r);
+    const std::string said = msg.empty() ? "" : " (" + msg + ")";
+    const std::string code = std::to_string(r.status);
     switch (r.status) {
-    case 401: return "The key was refused by " + server_name + ". Check it in Settings.";
-    case 403: return server_name + " didn't allow that." + (msg.empty() ? "" : " (" + msg + ")");
-    case 404: return server_name + " says it doesn't have that." + (msg.empty() ? " Check the address and model in Settings." : " (" + msg + ")");
-    case 429: return "Too many requests to " + server_name + " right now; wait a moment and try again.";
-    case 529: return server_name + " is busy right now; try again in a minute.";
+    case 401: return trf("The key was refused by {0}. Check it in Settings.", {server_name});
+    case 403: return trf("{0} didn't allow that.", {server_name}) + said;
+    case 404: return msg.empty() ? trf("{0} says it doesn't have that. Check the address and model in Settings.", {server_name})
+                                 : trf("{0} says it doesn't have that.", {server_name}) + said;
+    case 429: return trf("Too many requests to {0} right now; wait a moment and try again.", {server_name});
+    case 529: return trf("{0} is busy right now; try again in a minute.", {server_name});
     default: break;
     }
-    if (r.status >= 500) return server_name + " had a problem (" + std::to_string(r.status) + "). Try again.";
-    return server_name + " said: " + (msg.empty() ? "error " + std::to_string(r.status) : msg);
+    if (r.status >= 500) return trf("{0} had a problem ({1}). Try again.", {server_name, code});
+    return msg.empty() ? trf("{0} answered with error {1}.", {server_name, code})
+                       : trf("{0} said: {1}", {server_name, msg});
 }
 
 }  // namespace assistant

@@ -2,6 +2,7 @@
 // addresses, saved settings, requests built and answers read.
 #include "../src/chat.h"
 #include "../src/chats.h"
+#include "../src/http.h"
 #include "../src/servers.h"
 #include "../src/tools.h"
 
@@ -546,6 +547,27 @@ static void copied() {
     CHECK(listed);
 }
 
+// A server's error is said in the desktop's language, with the server's own
+// words kept as it wrote them (they're how a model that can't use tools is found).
+static void errors() {
+    HttpResult r;
+    r.status = 401;
+    CHECK(describeHttpError(r, "Claude") == "The key was refused by Claude. Check it in Settings.");
+    r.status = 404;
+    CHECK(describeHttpError(r, "Claude") == "Claude says it doesn't have that. Check the address and model in Settings.");
+    r.body = R"({"error":{"message":"no such model"}})";
+    CHECK(describeHttpError(r, "Claude") == "Claude says it doesn't have that. (no such model)");
+    r.status = 400;
+    r.body = R"([{"error":{"message":"tools param requires --jinja"}}])";
+    CHECK(httpErrorMessage(r) == "tools param requires --jinja");
+    CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp said: tools param requires --jinja");
+    r.body = "not json";
+    CHECK(httpErrorMessage(r).empty());
+    CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp answered with error 400.");
+    r.status = 503;
+    CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp had a problem (503). Try again.");
+}
+
 int main() {
     addresses();
     settings();
@@ -558,6 +580,7 @@ int main() {
     kept();
     files();
     copied();
+    errors();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;

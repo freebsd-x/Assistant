@@ -993,7 +993,7 @@ FileText fileText(int fd, const std::string& path, bool on_this_computer) {
     FileText t;
     t.shown = shownPath(path);
     struct stat st{};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { t.error = t.shown + " isn't a file."; return t; }
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { t.error = fbx::xkit::trf("{0} isn't a file.", {t.shown}); return t; }
     const size_t cap = on_this_computer ? kFileCapHere : kFileCap;
     const auto size = static_cast<uint64_t>(st.st_size);
     std::string text(cap, '\0');
@@ -1001,7 +1001,7 @@ FileText fileText(int fd, const std::string& path, bool on_this_computer) {
     while (got < cap) {
         const ssize_t n = ::pread(fd, text.data() + got, cap - got, static_cast<off_t>(got));
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { t.error = t.shown + " couldn't be read: " + std::strerror(errno) + "."; return t; }
+        if (n < 0) { t.error = fbx::xkit::trf("{0} couldn't be read: {1}.", {t.shown, std::strerror(errno)}); return t; }
         if (n == 0) break;
         got += static_cast<size_t>(n);
     }
@@ -1014,9 +1014,9 @@ FileText fileText(int fd, const std::string& path, bool on_this_computer) {
         else cut = text.size();
         text.resize(cut);
     }
-    if (text.empty()) { t.error = t.shown + " is empty."; return t; }
+    if (text.empty()) { t.error = fbx::xkit::trf("{0} is empty.", {t.shown}); return t; }
     if (!looksLikeText(text)) {
-        t.error = t.shown + " isn't text (it may be a PDF, a picture or a program): only text files can be read.";
+        t.error = fbx::xkit::trf("{0} isn't text (it may be a PDF, a picture or a program): only text files can be read.", {t.shown});
         return t;
     }
     t.size = whole ? sizeText(size) : "the first " + sizeText(text.size()) + " of " + sizeText(size);

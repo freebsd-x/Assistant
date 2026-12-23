@@ -30,6 +30,8 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
                     const std::function<void(std::string_view)>& on_data = {});
 
 // What to tell the person when a server answered with an error.
+// The server's own error words, if its answer has any.
+std::string httpErrorMessage(const HttpResult& r);
 std::string describeHttpError(const HttpResult& r, const std::string& server_name);
 
 }  // namespace assistant
