@@ -1,5 +1,7 @@
 #include "servers.h"
 
+#include <xkit/translator.h>
+
 #include <cctype>
 #include <cstdio>
 
@@ -65,13 +67,13 @@ bool parseUrl(const std::string& text_in, Url& out, std::string& why) {
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (lower.starts_with("https://")) { u.https = true; rest = text.substr(8); u.port = 443; }
     else if (lower.starts_with("http://")) { u.https = false; rest = text.substr(7); u.port = 80; }
-    else { why = "The address must start with https:// (or http:// for this computer or your network)."; return false; }
+    else { why = fbx::xkit::tr("The address must start with https:// (or http:// for this computer or your network)."); return false; }
 
     const size_t slash = rest.find('/');
     std::string authority = rest.substr(0, slash);
     u.path = slash == std::string::npos ? "" : rest.substr(slash);
     if (authority.empty() || authority.find_first_of("@[]?#") != std::string::npos) {
-        why = "That isn't a server address.";
+        why = fbx::xkit::tr("That isn't a server address.");
         return false;
     }
     if (const size_t colon = authority.find(':'); colon != std::string::npos) {
@@ -79,7 +81,7 @@ bool parseUrl(const std::string& text_in, Url& out, std::string& why) {
         authority.resize(colon);
         if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos ||
             std::stoul(digits) > 65535) {
-            why = "The port in the address isn't a number from 1 to 65535.";
+            why = fbx::xkit::tr("The port in the address isn't a number from 1 to 65535.");
             return false;
         }
         u.port = static_cast<uint16_t>(std::stoul(digits));
@@ -87,26 +89,26 @@ bool parseUrl(const std::string& text_in, Url& out, std::string& why) {
     for (char& c : authority) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') {
-            why = "That isn't a server address.";
+            why = fbx::xkit::tr("That isn't a server address.");
             return false;
         }
     }
     if (authority.size() > 63 || authority.front() == '.' || authority.back() == '.') {
-        why = "That isn't a server address.";
+        why = fbx::xkit::tr("That isn't a server address.");
         return false;
     }
     u.host = authority;
     if (u.port != 443 && u.port < 1024) {
-        why = "The desktop allows port 443, or 1024 and up.";
+        why = fbx::xkit::tr("The desktop allows port 443, or 1024 and up.");
         return false;
     }
     if (!u.https && !isLocalHost(u.host)) {
-        why = "Use https:// for a server on the internet: http:// would send your key unprotected.";
+        why = fbx::xkit::tr("Use https:// for a server on the internet: http:// would send your key unprotected.");
         return false;
     }
     for (char c : u.path)
         if (static_cast<unsigned char>(c) <= 0x20 || c == '?' || c == '#') {
-            why = "The address's path can't have spaces, '?' or '#'.";
+            why = fbx::xkit::tr("The address's path can't have spaces, '?' or '#'.");
             return false;
         }
     out = u;
@@ -195,10 +197,10 @@ bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
     c.name = s.name;
     c.protocol = p.protocol;
     const std::string url = e.url.empty() ? p.base_url : e.url;
-    if (url.empty()) { why = "Enter the server's address in Settings."; return false; }
+    if (url.empty()) { why = fbx::xkit::tr("Enter the server's address in Settings."); return false; }
     if (!parseUrl(url, c.url, why)) return false;
     c.key = e.key;
-    if (p.needs_key && c.key.empty()) { why = std::string("Add your key for ") + p.label + " in Settings."; return false; }
+    if (p.needs_key && c.key.empty()) { why = fbx::xkit::trf("Add your key for {0} in Settings.", {fbx::xkit::tr(p.label)}); return false; }
     c.model = e.model;
     if (c.id == "anthropic") {
         bool known = false;
@@ -206,7 +208,7 @@ bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
             if (c.model == m.id) { known = true; c.fallbacks = m.fallbacks; }
         if (!known) c.model = kDefaultClaudeModel;   // Haiku: no fallbacks
     }
-    if (c.model.empty()) { why = std::string("Enter the model's name for ") + p.label + " in Settings."; return false; }
+    if (c.model.empty()) { why = fbx::xkit::trf("Enter the model's name for {0} in Settings.", {fbx::xkit::tr(p.label)}); return false; }
     out = c;
     return true;
 }

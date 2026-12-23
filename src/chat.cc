@@ -8,12 +8,16 @@
 #include "store.h"
 
 #include <xkit/application.h>
+#include <xkit/translator.h>
 
 #include <thread>
 
 namespace assistant {
 
 namespace {
+
+// Who answers, as the status line says it: the built-in name in the desktop's language.
+std::string shownWho(const std::string& who) { return who == "Assistant" ? fbx::xkit::tr("Assistant") : who; }
 
 constexpr const char* kAnthropicVersion = "2026-10-21";
 // Refusal fallbacks: if a safety classifier declines, the API reruns the turn
@@ -490,7 +494,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
             std::lock_guard l(m_);
             messages_ = std::move(messages);
         }
-        status("Stopped.");
+        status(fbx::xkit::tr("Stopped."));
     };
 
     for (int round = 0; round < kMaxToolRounds; ++round) {
@@ -517,29 +521,29 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
                                 [&stream](std::string_view bytes) { stream.feed(bytes); });
         stream.finish();
         if (cancelled_) { stopped(); return; }
-        if (!r.error.empty()) { status("Couldn't reach " + who + ": " + r.error); return; }
+        if (!r.error.empty()) { status(fbx::xkit::trf("Couldn't reach {0}: {1}", {shownWho(who), r.error})); return; }
         if (r.status == 400 && c.protocol == Protocol::OpenAi && with_tools &&
             describeHttpError(r, who).find("tool") != std::string::npos) {
             // A local model that can't use tools: answer without them.
             with_tools = false;
             { std::lock_guard l(m_); tools_unsupported_ = true; }
-            status("This model can't use tools: it will answer, but can't check your notes, calendar or weather.");
+            status(fbx::xkit::tr("This model can't use tools: it will answer, but can't check your notes, calendar or weather."));
             --round;
             continue;
         }
         if (r.status < 200 || r.status >= 300) { status(describeHttpError(r, who)); return; }
 
-        if (!stream.error().empty()) { status(who + " had a problem: " + stream.error()); return; }
+        if (!stream.error().empty()) { status(fbx::xkit::trf("{0} had a problem: {1}", {shownWho(who), stream.error()})); return; }
         Json resp;
         if (stream.streamed()) resp = stream.response();
-        else if (!Json::parse(r.body, resp)) { status(who + "'s answer couldn't be read."); return; }   // (sent whole)
+        else if (!Json::parse(r.body, resp)) { status(fbx::xkit::trf("{0}'s answer couldn't be read.", {shownWho(who)})); return; }   // (sent whole)
         Reply reply = c.protocol == Protocol::Anthropic ? readAnthropic(resp) : readOpenAi(resp);
-        if (!reply.error.empty()) { status(who + ": " + reply.error + "."); return; }
-        if (reply.refused) { status(who + " declined to answer that."); return; }
+        if (!reply.error.empty()) { status(shownWho(who) + ": " + reply.error + "."); return; }
+        if (reply.refused) { status(fbx::xkit::trf("{0} declined to answer that.", {shownWho(who)})); return; }
         messages.push(reply.message);
         if (!reply.text.empty() && !shown)
             fbx::xkit::XApplication::post([f = cb.say, who, t = reply.text] { f(who, t); });
-        if (reply.cut_off) status("(The answer was cut off: it ran too long.)");
+        if (reply.cut_off) status(fbx::xkit::tr("(The answer was cut off: it ran too long.)"));
         if (reply.calls.empty()) {
             std::lock_guard l(m_);
             messages_ = std::move(messages);
@@ -558,7 +562,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
             for (Json& m : openAiResults(reply.calls, outputs)) messages.push(std::move(m));
         }
     }
-    status("Stopped: that took too many steps.");
+    status(fbx::xkit::tr("Stopped: that took too many steps."));
 }
 
 }  // namespace assistant

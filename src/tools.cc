@@ -5,6 +5,7 @@
 #include <xkit/application.h>
 #include <xkit/clipboard.h>
 #include <xkit/file_dialog.h>
+#include <xkit/translator.h>
 #include <xkit/xbus_client.h>
 #include <shared/protocol.h>
 #include <shared/personal_data.h>
@@ -285,7 +286,7 @@ ToolOutput toolWeather() {
 }
 
 ToolOutput toolCreateNote(const Json& in) {
-    if (!allowed("save a note called \u201c" + in["title"].str() + "\u201d")) return kRefused;
+    if (!allowed(trf("save a note called “{0}”", {in["title"].str()}))) return kRefused;
     NoteEntry e{};
     copyField(e.title_, sizeof(e.title_), in["title"].str());
     copyField(e.body_, sizeof(e.body_), in["body"].str());
@@ -377,8 +378,8 @@ ToolOutput toolAddEvent(const Json& in) {
     ev.reminder_min_ = static_cast<uint16_t>(rem < 0 ? 0 : rem > 10080 ? 10080 : rem);
     copyField(ev.title_, sizeof(ev.title_), in["title"].str());
     copyField(ev.location_, sizeof(ev.location_), in["location"].str());
-    if (!allowed("add \u201c" + in["title"].str() + "\u201d to the calendar on " + in["date"].str() +
-                 (start.empty() ? " (all day)" : " at " + start)))
+    if (!allowed(start.empty() ? trf("add “{0}” to the calendar on {1} (all day)", {in["title"].str(), in["date"].str()})
+                               : trf("add “{0}” to the calendar on {1} at {2}", {in["title"].str(), in["date"].str(), start})))
         return kRefused;
     auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev));
     if (!r) return {"The Calendar service didn't answer.", true};
@@ -506,7 +507,7 @@ ToolOutput toolAddReminder(const Json& in) {
     ev.end_minute_ = static_cast<uint8_t>(end % 60);
     remindAtStart(ev);
     copyField(ev.title_, sizeof(ev.title_), title);
-    if (!allowed("remind you \u201c" + title + "\u201d on " + in["date"].str() + " at " + in["time"].str() + " (it goes in the calendar)"))
+    if (!allowed(trf("remind you “{0}” on {1} at {2} (it goes in the calendar)", {title, in["date"].str(), in["time"].str()})))
         return kRefused;
     auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev));
     if (!r) return {"The Calendar service didn't answer.", true};
@@ -642,13 +643,13 @@ ToolOutput toolSetVolume(const Json& in) {
     const double asked = in["level"].num(-1);
     if (asked < 0 || asked > 100) return {"level must be 0-100.", true};
     const auto level = static_cast<uint32_t>(asked + 0.5);
-    if (!allowed("set the volume to " + std::to_string(level) + "%")) return kRefused;
+    if (!allowed(trf("set the volume to {0}%", {std::to_string(level)}))) return kRefused;
     return setVolume(level, 0xFF);
 }
 
 ToolOutput toolSetMute(const Json& in) {
     const bool mute = in["muted"].boolean(true);
-    if (!allowed(mute ? "mute the sound" : "unmute the sound")) return kRefused;
+    if (!allowed(tr(mute ? "mute the sound" : "unmute the sound"))) return kRefused;
     return setVolume(0xFF, mute ? 1u : 0u);
 }
 
@@ -839,7 +840,8 @@ ToolOutput toolForget(const Json& in) {
 ToolOutput toolForgetAll() {
     const size_t n = memories().size();
     if (!n) return {"none"};
-    if (!allowed("forget everything you asked it to remember (" + std::to_string(n) + (n == 1 ? " thing)" : " things)")))
+    if (!allowed(n == 1 ? tr("forget everything you asked it to remember (1 thing)")
+                        : trf("forget everything you asked it to remember ({0} things)", {std::to_string(n)})))
         return kRefused;
     forgetAll();
     return {"forgot:" + std::to_string(n)};
@@ -902,7 +904,7 @@ ToolOutput toolChooseFile(const Json& in) {
 
 ToolOutput toolReadCopied() {
     // What's copied may be a password: it goes to the AI only if the person says so.
-    if (!allowed("read what you copied"))
+    if (!allowed(tr("read what you copied")))
         return {"The person said no, so what they copied wasn't read. Don't ask for it again unless they do."};
     struct Wait {
         std::mutex m;
@@ -1085,27 +1087,27 @@ ToolOutput runTool(const std::string& name, const Json& input) {
 }
 
 std::string toolActivity(const std::string& name) {
-    if (name == "get_current_time") return "checking the time";
-    if (name == "get_weather") return "checking the weather";
-    if (name == "create_note") return "saving a note";
-    if (name == "search_notes") return "searching your notes";
-    if (name == "add_calendar_event") return "adding a calendar event";
-    if (name == "add_reminder") return "adding a reminder";
-    if (name == "list_reminders") return "checking your reminders";
-    if (name == "cancel_reminder") return "canceling a reminder";
-    if (name == "list_calendar_events") return "looking at your calendar";
-    if (name == "open_app") return "opening an app";
-    if (name == "get_volume") return "checking the volume";
-    if (name == "set_volume" || name == "set_mute") return "changing the volume";
-    if (name == "get_settings") return "checking the settings";
-    if (name == "change_setting") return "asking in Settings";
-    if (name == "set_timer" || name == "set_alarm") return "asking in Clock";
-    if (name == "list_alarms_and_timers") return "checking the Clock";
-    if (name == "remember") return "remembering";
-    if (name == "forget" || name == "forget_everything") return "forgetting";
-    if (name == "list_memories") return "looking at what it remembers";
-    if (name == "choose_file") return "waiting for you to choose a file";
-    if (name == "read_copied_text") return "reading what you copied";
+    if (name == "get_current_time") return tr("checking the time");
+    if (name == "get_weather") return tr("checking the weather");
+    if (name == "create_note") return tr("saving a note");
+    if (name == "search_notes") return tr("searching your notes");
+    if (name == "add_calendar_event") return tr("adding a calendar event");
+    if (name == "add_reminder") return tr("adding a reminder");
+    if (name == "list_reminders") return tr("checking your reminders");
+    if (name == "cancel_reminder") return tr("canceling a reminder");
+    if (name == "list_calendar_events") return tr("looking at your calendar");
+    if (name == "open_app") return tr("opening an app");
+    if (name == "get_volume") return tr("checking the volume");
+    if (name == "set_volume" || name == "set_mute") return tr("changing the volume");
+    if (name == "get_settings") return tr("checking the settings");
+    if (name == "change_setting") return tr("asking in Settings");
+    if (name == "set_timer" || name == "set_alarm") return tr("asking in Clock");
+    if (name == "list_alarms_and_timers") return tr("checking the Clock");
+    if (name == "remember") return tr("remembering");
+    if (name == "forget" || name == "forget_everything") return tr("forgetting");
+    if (name == "list_memories") return tr("looking at what it remembers");
+    if (name == "choose_file") return tr("waiting for you to choose a file");
+    if (name == "read_copied_text") return tr("reading what you copied");
     return name;
 }
 

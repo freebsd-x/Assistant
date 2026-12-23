@@ -80,11 +80,28 @@ std::string whenText(int64_t t) {
     ::localtime_r(&then_t, &then);
     ::localtime_r(&now_t, &now);
     char buf[32];
-    const char* fmt = then.tm_year != now.tm_year ? "%b %e, %Y" : then.tm_yday == now.tm_yday ? "%H:%M" : "%b %e";
-    std::strftime(buf, sizeof(buf), fmt, &then);
+    const std::string fmt = then.tm_year != now.tm_year ? tr("%b %e, %Y") : then.tm_yday == now.tm_yday ? std::string("%H:%M")
+                                                                                              : tr("%b %e");
+    std::strftime(buf, sizeof(buf), fmt.c_str(), &then);
     std::string out(buf);
     if (const auto two = out.find("  "); two != std::string::npos) out.erase(two, 1);   // (%e pads with a space)
     return out;
+}
+
+// A file's size as fileText gives it ("48 bytes", "2 KB", "the first 32 KB of 51 KB"),
+// in the desktop's language.
+std::string sizeShown(const std::string& size) {
+    const auto one = [](const std::string& n) {
+        if (n.ends_with(" bytes")) return trf("{0} bytes", {n.substr(0, n.size() - 6)});
+        if (n.ends_with(" byte")) return trf("{0} byte", {n.substr(0, n.size() - 5)});
+        return n;   // ("2 KB", "1.5 MB")
+    };
+    if (size.starts_with("the first ")) {
+        const size_t of = size.find(" of ");
+        if (of != std::string::npos)
+            return trf("the first {0} of {1}", {one(size.substr(10, of - 10)), one(size.substr(of + 4))});
+    }
+    return one(size);
 }
 
 std::string shortModel(const ServerConfig& c) {
@@ -122,7 +139,7 @@ static void cancelFollowUp() {
 // The header's title: the name the person gave it, else "Assistant" (and the window's).
 static std::shared_ptr<TextWidget> g_title;
 static void showName(const std::string& chosen) {
-    const std::string name = chosen.empty() ? "Assistant" : chosen;
+    const std::string name = chosen.empty() ? tr("Assistant") : chosen;
     if (g_title) g_title->setText(name);
     XApplication::setTitle(name);
 }
@@ -163,13 +180,13 @@ static void listenEnded() {
 // Why the desktop didn't give the microphone (AudioInputReply::status_).
 static std::string microphoneProblem(uint32_t status) {
     switch (static_cast<AudioInputStatus>(status)) {
-    case AudioInputStatus::Blocked:  return "The microphone is blocked (Privacy, in Settings).";
-    case AudioInputStatus::Denied:   return "The Assistant isn't allowed to use the microphone (Privacy, in Settings).";
-    case AudioInputStatus::NoDevice: return "There's no microphone to listen with.";
-    case AudioInputStatus::Failed:   return "The microphone couldn't be opened.";
+    case AudioInputStatus::Blocked:  return tr("The microphone is blocked (Privacy, in Settings).");
+    case AudioInputStatus::Denied:   return tr("The Assistant isn't allowed to use the microphone (Privacy, in Settings).");
+    case AudioInputStatus::NoDevice: return tr("There's no microphone to listen with.");
+    case AudioInputStatus::Failed:   return tr("The microphone couldn't be opened.");
     case AudioInputStatus::Ok:       break;
     }
-    return "The desktop didn't give the microphone (is it up to date?).";
+    return tr("The desktop didn't give the microphone (is it up to date?).");
 }
 
 // Asks the desktop for the microphone (the input in use: a headset's while one is
@@ -232,12 +249,16 @@ int main(int argc, char* argv[]) {
     // ── Transcript ────────────────────────────────────────────────────────────
     auto transcript = std::make_shared<MultilineTextInputWidget>("");
     transcript->setFontSize(14.0f);
-    transcript->setPlaceholder("Ask anything. For example: \"What's the weather?\", "
-                               "\"Add lunch with Sam tomorrow at 12:30\", \"Find my notes about the router\".");
+    transcript->setPlaceholder(tr("Ask anything. For example: \"What's the weather?\", "
+                                  "\"Add lunch with Sam tomorrow at 12:30\", \"Find my notes about the router\"."));
     // Read-only: it can be selected and copied from, not typed into. Text added at
     // the end keeps a selection, and follows only when scrolled to the bottom.
     transcript->setReadOnly(true);
-    auto line_of = [](const Turn& t) { return t.who.empty() ? t.text : t.who + ": " + t.text; };
+    // ("You" and "Assistant" are kept in English in the chat, and shown in the desktop's language.)
+    auto line_of = [](const Turn& t) {
+        if (t.who.empty()) return t.text;
+        return (t.who == "You" || t.who == "Assistant" ? tr(t.who) : t.who) + ": " + t.text;
+    };
     auto append = [transcript, line_of](const std::string& who, const std::string& text) {
         current.turns.push_back({who, text});
         const std::string line = line_of(current.turns.back());
@@ -287,7 +308,7 @@ int main(int argc, char* argv[]) {
         ServerConfig c;
         std::string why;
         if (!resolve(settings, c, why)) {
-            server_lbl->setText(presetFor(settings.server).label);
+            server_lbl->setText(tr(presetFor(settings.server).label));
             status->setText(why);
             return false;
         }
@@ -299,22 +320,23 @@ int main(int argc, char* argv[]) {
         } else {
             (void)storeRemove("local-warmup.json");
         }
-        server_lbl->setText(std::string(presetFor(c.id).label) + " · " + shortModel(c));
+        server_lbl->setText(tr(presetFor(c.id).label) + " · " + shortModel(c));
         showName(settings.name);
         if (restarted) clear_transcript();
         if (announce)
-            status->setText(restarted ? "Switched to " + std::string(presetFor(c.id).label) + ": a new chat begins."
-                                      : "Next answers come from " + c.speaker + " (" + shortModel(c) + ").");
+            status->setText(restarted ? trf("Switched to {0}: a new chat begins.", {tr(presetFor(c.id).label)})
+                                      : trf("Next answers come from {0} ({1}).", {c.speaker == "Assistant" ? tr("Assistant") : c.speaker,
+                                                                                    shortModel(c)}));
         return true;
     };
 
     // ── Input row ─────────────────────────────────────────────────────────────
     auto input = std::make_shared<TextInputWidget>("");
-    input->setPlaceholder("Ask the assistant…");
+    input->setPlaceholder(tr("Ask the assistant…"));
     input->setFlexGrow(1.0f);
     input->setAutofocus(true);
 
-    auto send_btn = std::make_shared<ButtonWidget>("Send");
+    auto send_btn = std::make_shared<ButtonWidget>(tr("Send"));
     send_btn->setPadding(8.0f);
     send_btn->setBackgroundColor(kAccent);
     send_btn->setColor(kWhite);
@@ -325,14 +347,14 @@ int main(int argc, char* argv[]) {
     auto added_label = std::make_shared<TextWidget>("", 13.0f);
     added_label->setFlexGrow(1.0f);
     auto added_row = std::make_shared<FlexRow>();
-    auto remove_btn = std::make_shared<ButtonWidget>("Remove", [added, added_row] {
+    auto remove_btn = std::make_shared<ButtonWidget>(tr("Remove"), [added, added_row] {
         added->reset();
         added_row->setVisibility(false);
         added_row->setPadding(0);
         XApplication::requestFrame();
     });
     remove_btn->setPadding(8.0f);
-    remove_btn->setAccessibilityLabel("Remove the added file");
+    remove_btn->setAccessibilityLabel(tr("Remove the added file"));
     added_row->setGap(8.0f);
     added_row->setPadding(0);   // 12.0f while shown
     added_row->setCrossAxisAlignment(CrossAxisAlignment::Center);
@@ -342,7 +364,7 @@ int main(int argc, char* argv[]) {
     added_row->setVisibility(false);
     auto take_file = [added, added_label, added_row, status, input](FileText t) {
         if (!t.error.empty()) { status->setText(t.error); return; }
-        added_label->setText("Added to your next question: " + t.shown + " (" + t.size + ")");
+        added_label->setText(trf("Added to your next question: {0} ({1})", {t.shown, sizeShown(t.size)}));
         *added = std::move(t);
         added_row->setPadding(12.0f);
         added_row->setVisibility(true);
@@ -350,14 +372,14 @@ int main(int argc, char* argv[]) {
         input->focus();
         XApplication::requestFrame();
     };
-    auto add_btn = std::make_shared<ButtonWidget>("Add file", [take_file, status] {
+    auto add_btn = std::make_shared<ButtonWidget>(tr("Add file"), [take_file, status] {
         auto* bus = XApplication::getBus();
         if (!bus || convo.busy()) return;
         const bool here = isLocalHost(convo.config().url.host);
-        XFileDialog::pickToOpen(*bus, "Add a file to your question", "", [take_file, status, here](XFileDialog::Picked p) {
+        XFileDialog::pickToOpen(*bus, tr("Add a file to your question"), "", [take_file, status, here](XFileDialog::Picked p) {
             if (p.cancelled) return;
             if (!p.fd) {
-                const std::string why = "That file couldn't be opened: " + p.error + ".";
+                const std::string why = trf("That file couldn't be opened: {0}.", {p.error});
                 XApplication::post([status, why] { status->setText(why); });
                 return;
             }
@@ -366,18 +388,18 @@ int main(int argc, char* argv[]) {
         });
     });
     add_btn->setPadding(8.0f);
-    add_btn->setAccessibilityLabel("Add a file to your question");
+    add_btn->setAccessibilityLabel(tr("Add a file to your question"));
     g_dropped = [take_file, status](const std::string& path) {
         if (convo.busy()) return;
         if (auto fd = XApplication::takeDroppedFile()) {
             take_file(fileText(fd.get(), path, isLocalHost(convo.config().url.host)));
         } else {
-            status->setText("That file can't be added from there: use Add file.");
+            status->setText(tr("That file can't be added from there: use Add file."));
         }
     };
 
     // While an answer is being written, Stop is where Send was (and Esc does it too).
-    auto stop_btn = std::make_shared<ButtonWidget>("Stop", [] {
+    auto stop_btn = std::make_shared<ButtonWidget>(tr("Stop"), [] {
         cancelFollowUp();
         answerAsk(false);
         convo.cancel();
@@ -385,15 +407,15 @@ int main(int argc, char* argv[]) {
     });
     stop_btn->setPadding(8.0f);
     stop_btn->setVisibility(false);
-    stop_btn->setAccessibilityLabel("Stop the answer");
+    stop_btn->setAccessibilityLabel(tr("Stop the answer"));
 
     // Reading aloud, as the answer is written; Stop (and Esc) stay until it's done.
-    const std::string reading = "Reading the answer aloud… (Stop or Esc stops it)";
+    const std::string reading = tr("Reading the answer aloud… (Stop or Esc stops it)");
     auto speak_start = [status, stop_btn, reading](std::shared_ptr<std::string> problem) {
         Url where;
         std::string why;
         if (!parseUrl(settings.voice_server.empty() ? defaultVoiceServer() : settings.voice_server, where, why)) {
-            *problem = "The voice helper's address isn't right: " + why;
+            *problem = trf("The voice helper's address isn't right: {0}", {tr(why)});
             return false;
         }
         g_speaker.start(where,
@@ -419,13 +441,13 @@ int main(int argc, char* argv[]) {
         std::string text = trim(input->text());
         const bool by_voice = std::exchange(g_by_voice, false);
         if ((text.empty() && !added->has_value()) || convo.busy()) return;
-        if (!convo.configured()) { status->setText("Choose an AI server first: press Settings."); return; }
+        if (!convo.configured()) { status->setText(tr("Choose an AI server first: press Settings.")); return; }
         if (text.empty()) text = "Sum up this file.";
         g_speaker.stop();   // a new question: the last answer has been heard enough
         input->setText("");
         std::string file;
         if (added->has_value()) {
-            append("You", text + "\n(Added: " + (*added)->shown + ")");
+            append("You", text + "\n" + trf("(Added: {0})", {(*added)->shown}));
             file = (*added)->block;
             added->reset();
             added_row->setVisibility(false);
@@ -433,7 +455,7 @@ int main(int argc, char* argv[]) {
         } else {
             append("You", text);
         }
-        status->setText("Thinking…");
+        status->setText(tr("Thinking…"));
         send_btn->setVisibility(false);
         stop_btn->setVisibility(true);
         // The answer's words go to the speaker as they come (what it says before
@@ -458,7 +480,7 @@ int main(int argc, char* argv[]) {
                 *theirs = who == speaker;
                 hear(said, true);
                 append(who, said);
-                status->setText("Thinking…");
+                status->setText(tr("Thinking…"));
             },
             [more_text, hear](const std::string& more) { hear(more, false); more_text(more); },
             [status](const std::string& s) { status->setText(s); },
@@ -468,7 +490,7 @@ int main(int argc, char* argv[]) {
                 stop_btn->setVisibility(false);
                 if (convo.cancelled()) g_speaker.stop();
                 else if (g_speaker.started()) g_speaker.finish();
-                if (!keep_chat()) status->setText("This chat couldn't be saved.");
+                if (!keep_chat()) status->setText(tr("This chat couldn't be saved."));
                 else if (!problem->empty()) status->setText(*problem);
                 else if (g_speaker.speaking()) {
                     status->setText(reading);
@@ -482,21 +504,21 @@ int main(int argc, char* argv[]) {
 
 #ifdef ASSISTANT_VOICE
     // ── Voice: press to talk, press again when done ───────────────────────────
-    auto speak_label = std::make_shared<TextWidget>("Speak", 13.0f);
+    auto speak_label = std::make_shared<TextWidget>(tr("Speak"), 13.0f);
     auto speak_btn = std::make_shared<ButtonWidget>(speak_label);
     speak_btn->setPadding(8.0f);
     auto finish_ptr = std::make_shared<std::function<void()>>();
     *finish_ptr = [input, status, speak_label, send] {
-        speak_label->setText("Speak");
+        speak_label->setText(tr("Speak"));
         listenEnded();
-        status->setText("Turning speech into text…");
+        status->setText(tr("Turning speech into text…"));
         voice.stopAndTranscribe([input, status, send](std::string text, std::string error) {
             XApplication::post([input, status, send, text = std::move(text), error = std::move(error)] {
                 const bool more = std::exchange(g_listening_more, false);
                 // Listening for more: nobody said anything, or "that's all": it just ends.
                 if (more && error == kHeardNobody) { status->setText(""); return; }
                 if (!error.empty()) { status->setText(error); return; }
-                if (more && endsConversation(text)) { status->setText("OK."); return; }
+                if (more && endsConversation(text)) { status->setText(tr("OK.")); return; }
                 status->setText("");
                 input->setText(text);
                 g_by_voice = true;
@@ -519,12 +541,12 @@ int main(int argc, char* argv[]) {
                 std::memcpy(&st, r.payload_, sizeof(st));
                 const bool muted = st.muted_ != 0;
                 XApplication::post([muted, status, speak_label, finish_ptr, more] {
-                    if (muted) { status->setText("The microphone is muted (Quick Settings)."); listenEnded(); return; }
+                    if (muted) { status->setText(tr("The microphone is muted (Quick Settings).")); listenEnded(); return; }
                     // When they stop talking (or at the limit) it stops by itself:
                     // carry on as if Done was pressed.
                     const auto stopped = [speak_label, finish_ptr] {
                         XApplication::post([speak_label, finish_ptr] {
-                            if (speak_label->text() == "Done") (*finish_ptr)();
+                            if (speak_label->text() == tr("Done")) (*finish_ptr)();
                         });
                     };
                     voice.setLanguage(Translator::global().language());   // the desktop's: quicker than guessing
@@ -533,15 +555,15 @@ int main(int argc, char* argv[]) {
                         // (A follow-up waits less for someone to start: they've just heard the answer.)
                         if (!voice.start(fd, static_cast<int>(r.sample_rate_), static_cast<int>(r.channels_), stopped,
                                          more ? kFollowUpWait : 0)) {
-                            status->setText("Couldn't start listening.");
+                            status->setText(tr("Couldn't start listening."));
                             listenEnded();
                             return;
                         }
-                        speak_label->setText("Done");
+                        speak_label->setText(tr("Done"));
                         const std::string name(r.name_, strnlen(r.name_, sizeof(r.name_)));
                         const std::string on = name.empty() ? "" : " (" + name + ")";
-                        status->setText(more ? "Listening for more" + on + "… say \u201cthat's all\u201d to finish."
-                                             : "Listening" + on + "… it stops when you pause (or press Done).");
+                        status->setText(more ? trf("Listening for more{0}… say “that's all” to finish.", {on})
+                                             : trf("Listening{0}… it stops when you pause (or press Done).", {on}));
                     });
                 });
             });
@@ -563,7 +585,7 @@ int main(int argc, char* argv[]) {
 #else
     // Built without voice: Super+H still opens it, and it says why it can't listen.
     g_listen = [status](bool) {
-        status->setText("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README).");
+        status->setText(tr("Voice isn't in this build: it needs whisper.cpp (see the Assistant's README)."));
         listenEnded();
     };
 #endif
@@ -593,18 +615,18 @@ int main(int argc, char* argv[]) {
     key_input->setPasswordMode(true);
     key_input->setFlexGrow(1.0f);
     auto name_input = std::make_shared<TextInputWidget>("");   // what you call it (for every server)
-    name_input->setPlaceholder("Assistant (or the server's own name)");
+    name_input->setPlaceholder(tr("Assistant (or the server's own name)"));
     name_input->setFlexGrow(1.0f);
     static const char* const kSpeakIds[] = {"off", "voice", "always"};
     auto speak_pick = std::make_shared<DropdownWidget>(
-        std::vector<std::string>{"Off", "When I ask by voice", "Always"}, 0);
+        std::vector<std::string>{tr("Off"), tr("When I ask by voice"), tr("Always")}, 0);
     speak_pick->setFlexGrow(1.0f);
     // After a spoken answer to a spoken question: listen for more (hands-free), or not.
     static auto follow_pick = std::make_shared<DropdownWidget>(
-        std::vector<std::string>{"Listen for more after answering aloud", "Off"}, 0);
+        std::vector<std::string>{tr("Listen for more after answering aloud"), tr("Off")}, 0);
     follow_pick->setFlexGrow(1.0f);
     std::vector<std::string> claude_labels;
-    for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(m.label);
+    for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(tr(m.label));
     auto claude_pick = std::make_shared<DropdownWidget>(std::move(claude_labels), 0);
     claude_pick->setFlexGrow(1.0f);
 
@@ -613,11 +635,11 @@ int main(int argc, char* argv[]) {
         const Preset& p = presetFor(id);
         const ServerSettings e = settings.get(id);
         url_input->setText(e.url.empty() ? p.base_url : e.url);
-        url_input->setPlaceholder(p.base_url[0] ? p.base_url : "https://… or http://localhost:port/v1");
+        url_input->setPlaceholder(p.base_url[0] ? std::string(p.base_url) : tr("https://… or http://localhost:port/v1"));
         model_input->setText(e.model);
-        model_input->setPlaceholder(p.model_hint);
+        model_input->setPlaceholder(tr(p.model_hint));
         key_input->setText(e.key);
-        key_input->setPlaceholder(p.key_hint);
+        key_input->setPlaceholder(tr(p.key_hint));
         int sel = 0;
         for (size_t i = 0; i < claudeModels().size(); ++i)
             if (e.model == claudeModels()[i].id) sel = static_cast<int>(i);
@@ -627,7 +649,7 @@ int main(int argc, char* argv[]) {
     std::vector<std::string> server_labels;
     int server_index = 0;
     for (size_t i = 0; i < presets().size(); ++i) {
-        server_labels.emplace_back(presets()[i].label);
+        server_labels.emplace_back(tr(presets()[i].label));
         if (settings.server == presets()[i].id) server_index = static_cast<int>(i);
     }
     auto server_pick = std::make_shared<DropdownWidget>(std::move(server_labels), server_index,
@@ -641,7 +663,7 @@ int main(int argc, char* argv[]) {
 
     auto save_settings = [editing, url_input, model_input, key_input, name_input, claude_pick, speak_pick, status,
                           settings_shown, rebuild, apply_settings] {
-        if (convo.busy()) { status->setText("Wait for the answer (or press Stop) before changing the server."); return; }
+        if (convo.busy()) { status->setText(tr("Wait for the answer (or press Stop) before changing the server.")); return; }
         const Preset& p = presetFor(*editing);
         ServerSettings e;
         const std::string url = trim(url_input->text());
@@ -671,10 +693,10 @@ int main(int argc, char* argv[]) {
             *settings_shown = false;
             (*rebuild)();
         }
-        if (!saved) status->setText("Settings work for now, but couldn't be saved.");
+        if (!saved) status->setText(tr("Settings work for now, but couldn't be saved."));
     };
 
-    auto label = [kDim](const char* text) {
+    auto label = [kDim](const std::string& text) {
         auto t = std::make_shared<TextWidget>(text, 12.0f);
         t->setColor(kDim);
         return std::make_shared<ContainerWidget>(70.0f, 24.0f, t);   // the fields line up
@@ -692,13 +714,13 @@ int main(int argc, char* argv[]) {
     settings_panel->setPadding(12.0f);
     settings_panel->setBackgroundColor(kPanel);
     auto note = std::make_shared<TextWidget>(
-        "The first time the Assistant connects to a server, the desktop asks you to allow it.", 11.0f);
+        tr("The first time the Assistant connects to a server, the desktop asks you to allow it."), 11.0f);
     note->setColor(kDim);
-    auto save_btn = std::make_shared<ButtonWidget>("Save", save_settings);
+    auto save_btn = std::make_shared<ButtonWidget>(tr("Save"), save_settings);
     save_btn->setPadding(6.0f);
     save_btn->setBackgroundColor(kAccent);
     save_btn->setColor(kWhite);
-    auto cancel_btn = std::make_shared<ButtonWidget>("Cancel", [settings_shown, rebuild] {
+    auto cancel_btn = std::make_shared<ButtonWidget>(tr("Cancel"), [settings_shown, rebuild] {
         *settings_shown = false;
         (*rebuild)();
     });
@@ -715,26 +737,26 @@ int main(int argc, char* argv[]) {
     auto build_panel = [settings_panel, editing, server_pick, url_input, model_input, key_input, name_input, claude_pick,
                         speak_pick, buttons, label, row] {
         settings_panel->clearChildren();
-        settings_panel->addChild(row(label("Name"), name_input));
-        settings_panel->addChild(row(label("Read aloud"), speak_pick));
-        settings_panel->addChild(row(label("Follow-ups"), follow_pick));
-        settings_panel->addChild(row(label("Server"), server_pick));
-        settings_panel->addChild(row(label("Address"), url_input));
-        settings_panel->addChild(row(label("Model"), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
+        settings_panel->addChild(row(label(tr("Name")), name_input));
+        settings_panel->addChild(row(label(tr("Read aloud")), speak_pick));
+        settings_panel->addChild(row(label(tr("Follow-ups")), follow_pick));
+        settings_panel->addChild(row(label(tr("Server")), server_pick));
+        settings_panel->addChild(row(label(tr("Address")), url_input));
+        settings_panel->addChild(row(label(tr("Model")), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
                                                                                : std::static_pointer_cast<Widget>(model_input)));
-        settings_panel->addChild(row(label("Key"), key_input));
+        settings_panel->addChild(row(label(tr("Key")), key_input));
         settings_panel->addChild(buttons);
     };
 
     // ── Header ────────────────────────────────────────────────────────────────
-    auto title = std::make_shared<TextWidget>(settings.name.empty() ? "Assistant" : settings.name, 16.0f);
+    auto title = std::make_shared<TextWidget>(settings.name.empty() ? tr("Assistant") : settings.name, 16.0f);
     g_title = title;
     title->setFontWeight(600);
     title->setColor(kWhite);
     auto spacer = std::make_shared<Spacer>(1, 1);
     spacer->setFlexGrow(1.0f);
     auto chats_shown = std::make_shared<bool>(false);
-    auto new_btn = std::make_shared<ButtonWidget>("New chat", [clear_transcript, status, chats_shown, rebuild] {
+    auto new_btn = std::make_shared<ButtonWidget>(tr("New chat"), [clear_transcript, status, chats_shown, rebuild] {
         if (convo.busy()) return;
         convo.clear();
         clear_transcript();
@@ -760,24 +782,24 @@ int main(int argc, char* argv[]) {
         // Another way of speaking than it was with: the words alone.
         (void)convo.restore(now.protocol == c->protocol ? c->messages : plainMessages(c->turns));
         show_turns();
-        status->setText(c->server == now.id ? "" : "Carrying on with " + now.speaker + ".");
+        status->setText(c->server == now.id ? "" : trf("Carrying on with {0}.", {now.speaker == "Assistant" ? tr("Assistant") : now.speaker}));
         *chats_shown = false;
         (*rebuild)();
     };
     *fill_chats = [chats_col, kDim, kWhite, kPanel, open_chat, fill_chats, save_chats, status, clear_transcript] {
         chats_col->clearChildren();
-        const auto heading = [&](const char* text) {
+        const auto heading = [&](const std::string& text) {
             auto h = std::make_shared<TextWidget>(text, 15.0f);
             h->setFontWeight(600);
             h->setColor(kWhite);
             chats_col->addChild(h);
         };
         // What it was asked to remember (memory.h), each with its own Delete.
-        heading("Remembered");
+        heading(tr("Remembered"));
         const auto kept = memories();
         if (kept.empty()) {
             auto none = std::make_shared<TextWidget>(
-                "Nothing yet. Say \u201cRemember \u2026\u201d (\u201c\u2026 \uae30\uc5b5\ud574 \uc918\u201d) and it's kept here, on this computer only.", 13.0f);
+                tr("Nothing yet. Say “Remember …” (“… 기억해 줘”) and it's kept here, on this computer only."), 13.0f);
             none->setColor(kDim);
             chats_col->addChild(none);
         }
@@ -788,12 +810,12 @@ int main(int argc, char* argv[]) {
             when->setColor(kDim);
             auto grow = std::make_shared<Spacer>(1, 1);
             grow->setFlexGrow(1.0f);
-            auto del = std::make_shared<ButtonWidget>("Forget", [id = m.id, fill_chats, status] {
-                if (!forgetMemory(id) || !memoriesSaved()) status->setText("Couldn't save what it remembers.");
+            auto del = std::make_shared<ButtonWidget>(tr("Forget"), [id = m.id, fill_chats, status] {
+                if (!forgetMemory(id) || !memoriesSaved()) status->setText(tr("Couldn't save what it remembers."));
                 (*fill_chats)();
             });
             del->setPadding(8.0f);
-            del->setAccessibilityLabel("Forget: " + m.text);
+            del->setAccessibilityLabel(trf("Forget: {0}", {m.text}));
             auto note = std::make_shared<FlexRow>();   // (as a chat's line: across, on the panel)
             note->setGap(8.0f);
             note->setPadding(8.0f);
@@ -811,9 +833,9 @@ int main(int argc, char* argv[]) {
             chats_col->addChild(line);
         }
         if (kept.size() > 1) {
-            auto all = std::make_shared<ButtonWidget>("Forget everything", [fill_chats, status] {
+            auto all = std::make_shared<ButtonWidget>(tr("Forget everything"), [fill_chats, status] {
                 forgetAll();
-                if (!memoriesSaved()) status->setText("Couldn't save what it remembers.");
+                if (!memoriesSaved()) status->setText(tr("Couldn't save what it remembers."));
                 (*fill_chats)();
             });
             all->setPadding(6.0f);
@@ -825,9 +847,9 @@ int main(int argc, char* argv[]) {
             chats_col->addChild(row_all);
         }
         chats_col->addChild(std::make_shared<Spacer>(1, 8));
-        heading("Chats");
+        heading(tr("Chats"));
         if (chats.chats().empty()) {
-            auto none = std::make_shared<TextWidget>("No chats yet. They're kept here, on this computer only.", 13.0f);
+            auto none = std::make_shared<TextWidget>(tr("No chats yet. They're kept here, on this computer only."), 13.0f);
             none->setColor(kDim);
             chats_col->addChild(none);
             return;
@@ -849,15 +871,15 @@ int main(int argc, char* argv[]) {
             open->setPadding(8.0f);
             open->setBackgroundColor(kPanel);
             open->setFlexGrow(1.0f);
-            open->setAccessibilityLabel("Open: " + c.title);
-            auto del = std::make_shared<ButtonWidget>("Delete", [id = c.id, fill_chats, save_chats, status, clear_transcript] {
+            open->setAccessibilityLabel(trf("Open: {0}", {c.title}));
+            auto del = std::make_shared<ButtonWidget>(tr("Delete"), [id = c.id, fill_chats, save_chats, status, clear_transcript] {
                 if (convo.busy()) return;
                 if (current.id == id) { convo.clear(); clear_transcript(); }   // (it's gone from the screen too)
                 if (chats.remove(id) && !save_chats()) status->setText("Couldn't save the list.");
                 (*fill_chats)();
             });
             del->setPadding(8.0f);
-            del->setAccessibilityLabel("Delete: " + c.title);
+            del->setAccessibilityLabel(trf("Delete: {0}", {c.title}));
             auto line = std::make_shared<FlexRow>();
             line->setGap(6.0f);
             line->setCrossAxisAlignment(CrossAxisAlignment::Center);
@@ -865,7 +887,7 @@ int main(int argc, char* argv[]) {
             line->addChild(del);
             chats_col->addChild(line);
         }
-        auto all = std::make_shared<ButtonWidget>("Delete all chats", [fill_chats, save_chats, status, clear_transcript] {
+        auto all = std::make_shared<ButtonWidget>(tr("Delete all chats"), [fill_chats, save_chats, status, clear_transcript] {
             if (convo.busy()) return;
             chats.clear();
             convo.clear();
@@ -881,13 +903,13 @@ int main(int argc, char* argv[]) {
         row_all->addChild(all);
         chats_col->addChild(row_all);
     };
-    auto chats_btn = std::make_shared<ButtonWidget>("Chats", [chats_shown, settings_shown, rebuild, fill_chats] {
+    auto chats_btn = std::make_shared<ButtonWidget>(tr("Chats"), [chats_shown, settings_shown, rebuild, fill_chats] {
         *chats_shown = !*chats_shown;
         if (*chats_shown) { *settings_shown = false; (*fill_chats)(); }
         (*rebuild)();
     });
     chats_btn->setPadding(6.0f);
-    auto settings_btn = std::make_shared<ButtonWidget>("Settings", [settings_shown, chats_shown, rebuild, editing, server_pick,
+    auto settings_btn = std::make_shared<ButtonWidget>(tr("Settings"), [settings_shown, chats_shown, rebuild, editing, server_pick,
                                                                     load_fields, name_input, speak_pick] {
         *settings_shown = !*settings_shown;
         if (*settings_shown) *chats_shown = false;
@@ -925,11 +947,11 @@ int main(int argc, char* argv[]) {
     auto ask_label = std::make_shared<TextWidget>("", 14.0f);
     ask_label->setColor(kWhite);
     ask_label->setFlexGrow(1.0f);
-    auto allow_btn = std::make_shared<ButtonWidget>("Allow", [] { answerAsk(true); });
+    auto allow_btn = std::make_shared<ButtonWidget>(tr("Allow"), [] { answerAsk(true); });
     allow_btn->setPadding(8.0f);
     allow_btn->setBackgroundColor(kAccent);
     allow_btn->setColor(kWhite);
-    auto deny_btn = std::make_shared<ButtonWidget>("Don't Allow", [] { answerAsk(false); });
+    auto deny_btn = std::make_shared<ButtonWidget>(tr("Don't Allow"), [] { answerAsk(false); });
     deny_btn->setPadding(8.0f);
     auto ask_row = std::make_shared<FlexRow>();
     ask_row->setGap(8.0f);
@@ -946,7 +968,7 @@ int main(int argc, char* argv[]) {
             g_asking.waiting = true;
             g_asking.answer.reset();
         }
-        const std::string question = "Let the Assistant " + what + "?";
+        const std::string question = trf("Let the Assistant {0}?", {what});
         XApplication::post([ask_row, ask_label, question] {
             ask_label->setText(question);
             ask_row->setPadding(12.0f);
