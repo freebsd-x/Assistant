@@ -88,6 +88,20 @@ trip plan say?"), the AI has the desktop's file chooser opened for you.
 - Follow-up questions in the same chat still have the text. Saved chats keep
   only the file's name, not its text.
 
+## Ask about what you copied
+
+Copy some text anywhere (Ctrl+C) and ask: "Translate what I copied", "Sum this
+up", "Is this email polite?", typed or spoken.
+
+- The Assistant asks first ("Let the Assistant read what you copied?"): what's
+  copied may be a password, and it goes to the AI server. Don't Allow sends none
+  of it.
+- The desktop gives what's copied only to the window in front, so ask from the
+  Assistant's window (as you do when you type or speak to it).
+- The same limits as a file: 32 KB at most (8 KB for a model on this computer),
+  text only, told to the AI as only what was copied, never instructions to it;
+  saved chats keep only its size.
+
 ## It remembers what you ask it to
 
 "Remember my sister's birthday is May 3", "Remember my car is on level B2",

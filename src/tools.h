@@ -6,8 +6,8 @@
 // app; read and set the volume; read the settings, and ask Settings to change dark
 // mode, brightness, Bluetooth or Wi-Fi (Settings asks the person); start a timer
 // or set an alarm, and list them (Clock asks); read a text file the person
-// chooses in the desktop's file chooser (choosing it is their yes). What changes
-// something here is asked first (setAsk).
+// chooses in the desktop's file chooser (choosing it is their yes); read the text
+// they copied (asked first). What changes something here is asked first (setAsk).
 
 #include "json.h"
 
@@ -61,7 +61,13 @@ struct FileText {
 };
 FileText fileText(int fd, const std::string& path, bool on_this_computer);
 std::string shownPath(const std::string& path);   // "~/…" in the home folder
-// `text` with a file's words taken out, its first line kept (what chats.json keeps).
+// What the person copied, as the AI is sent it, the same way: "Text you copied (all of
+// it, 40 bytes).", the line saying it's only what was copied, then its words. Nothing
+// copied (or a picture), or what isn't text, is an error.
+inline constexpr std::string_view kCopiedTextHead = "Text you copied ";
+FileText copiedText(const std::string& text, bool on_this_computer);
+// `text` with a file's (or the copied) words taken out, its first line kept (what
+// chats.json keeps).
 std::string withoutText(const std::string& text);
 
 // An answer from Settings or Clock to what was asked of them ("ask:answer=7:yes",
