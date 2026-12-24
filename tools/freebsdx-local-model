@@ -15,6 +15,19 @@ model="${FREEBSDX_LOCAL_MODEL:-$dir/models/qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))
 [ "$threads" -ge 1 ] || threads=1
 
+# One is enough: a server already listening there (one that outlived the last
+# session, or one started by hand) is kept, and this one doesn't start. Anything
+# else holding the port is said, as the Assistant won't be able to reach it.
+held=$(sockstat -4 -l -P tcp -p 8080 2>/dev/null | awk '$6 == "127.0.0.1:8080" || $6 == "*:8080" { print $3; exit }')
+if [ -n "$held" ]; then
+    if [ "$(procstat -b "$held" 2>/dev/null | awk 'NR == 2 { print $NF }')" = "$server" ]; then
+        echo "freebsdx-local-model: already running (pid $held) at 127.0.0.1:8080, kept" >&2
+        exit 0
+    fi
+    echo "freebsdx-local-model: port 8080 is taken by $(ps -o comm= -p "$held") (pid $held), so the model can't start" >&2
+    exit 1
+fi
+
 "$server" -m "$model" --host 127.0.0.1 --port 8080 -t "$threads" -c 8192 -np 1 --jinja \
     --log-file "$dir/llama-server.log" &
 pid=$!
