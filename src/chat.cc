@@ -471,17 +471,21 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
     // An everyday command is done here, without the model (quick.h); weather is
     // looked up here, and the model only words the answer.
     if (const auto q = with_tools && file.empty() ? quickCommand(text) : std::nullopt) {
+        // What others wrote to the person (a notification's words) is said here; a model
+        // elsewhere isn't sent it, now or later with the conversation, so nothing asks to
+        // let it read them.
+        const bool morning = q->tool == "morning_summary";
+        const bool others_words = q->tool == "list_notifications" || q->tool == "clear_notifications" || q->or_notices || morning;
+        if (others_words) setReader(who, true);
         status(toolActivity(q->tool) + "\u2026");
         const ToolOutput out = runQuick(*q);
         if (q->kind == QuickCommand::Kind::Do) {
             const std::string answer = quickAnswer(text, *q, out);
             fbx::xkit::XApplication::post([f = cb.say, who, answer] { f(who, answer); });
             messages.push(obj({{"role", "user"}, {"content", question}}));
-            // What others wrote to the person (a notification's words) was said here; a
-            // model elsewhere isn't sent it later with the conversation.
-            const bool others_words = q->tool == "list_notifications" || q->tool == "clear_notifications" || q->or_notices;
             messages.push(obj({{"role", "assistant"}, {"content", others_words && !isLocalHost(c.url.host)
-                ? std::string("(Said here, on this computer: the person's notifications. Their words aren't kept in this conversation.)")
+                ? std::string(morning ? "(Said here, on this computer: the person's day, with their calendar and notifications. Those words aren't kept in this conversation.)"
+                                      : "(Said here, on this computer: the person's notifications. Their words aren't kept in this conversation.)")
                 : answer}}));
             std::lock_guard l(m_);
             messages_ = std::move(messages);

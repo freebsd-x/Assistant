@@ -116,6 +116,20 @@ up", "Is this email polite?", typed or spoken.
   text only, told to the AI as only what was copied, never instructions to it;
   saved chats keep only its size.
 
+## Good morning
+
+"Good morning", "What's my day like?", "Brief me", "좋은 아침", "오늘 하루 어때?",
+"아침 브리핑 해 줘": the day at once, said on this computer ("Good morning. It's
+Friday, December 25. Weather in Seoul: Clear, 3°C. Today: 10 AM Dentist, 5 PM
+Call Mom. You missed 2 notifications. Mail (2): …").
+
+- The weather (from the Weather app's place), today's calendar with the
+  reminders in it, and the notifications you haven't looked at.
+- Nothing of it goes to an AI server, and it isn't sent later with the
+  conversation. A part that can't be read (no place set for the weather) is
+  left out.
+- "Good morning, how do I bake bread?" is more than a greeting: the AI answers.
+
 ## What did I miss?
 
 "What did I miss?", "Any notifications?", "뭐 놓쳤어?", "알림 뭐 왔어?": the

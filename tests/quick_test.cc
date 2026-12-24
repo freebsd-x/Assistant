@@ -1,6 +1,8 @@
 // Built-in commands: what is recognised, as what, and what is left to the model.
 #include "../src/quick.h"
 
+#include <shared/personal_data.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -527,6 +529,46 @@ static void memoryCommands() {
           "OK, nothing was changed.");
 }
 
+static void mornings() {
+    // The day at once: read and said here.
+    for (const char* q : {"Good morning", "good morning!", "Morning", "Good morning, Aria", "What's my day like?", "how does my day look",
+                          "brief me", "give me my morning briefing", "daily summary", "summarize my day", "catch me up",
+                          "좋은 아침", "굿모닝", "좋은 아침이야", "오늘 하루 어때?", "오늘 하루 알려 줘", "아침 브리핑 해 줘", "오늘 요약해 줘", "브리핑"})
+        CHECK(what(q) == "morning_summary");
+    ON("What's on today?", "list_calendar_events {\"from_date\":\"2026-12-22\",\"to_date\":\"2026-12-22\"}");   // (the calendar, still)
+    ON("good morning, remind me to call Sam at 5", "-");                                   // more than a greeting: the model
+    ON("Good morning, how do I bake bread?", "-");                                         // more than a greeting: the model
+    ON("summarize my notes", "-");
+
+    // Said back, from runQuick's parts: the day, the hour, then weather, calendar, notifications.
+    QuickCommand m;
+    m.tool = "morning_summary";
+    const std::string day = std::to_string(fbx::shared::personal::dayFrom("2026-12-22"));
+    const auto packed = [&](int hour, const std::string& weather, const std::string& events, const std::string& notices) {
+        return "morning\x1f" + day + "\x1f" + std::to_string(hour) + "\x1f" + weather + "\x1f" + events + "\x1f" + notices;
+    };
+    const std::string sky = "+Seoul: Clear, 3°C (feels like 1°C), humidity 40%, wind 5 km/h NW, UV index 1";
+    const std::string events = "+2026-12-22 all day Mom's birthday\n2026-12-22 10:00-11:00 Dentist\n2026-12-22 17:00-17:15 Call Mom\n";
+    const std::string fresh = "+Notifications …: 2, 2 not looked at yet.\n9\tMail\tnew\t5\tInvoice due\tPay\n8\tMail\tnew\t50\tLunch?\tFree";
+    CHECK(quickAnswer("Good morning", m, {packed(8, sky, events, fresh)}) ==
+          "Good morning. It's Tuesday, December 22. Weather in Seoul: Clear, 3°C. Today: all day Mom's birthday, 10 AM Dentist, 5 PM Call Mom. "
+          "You missed 2 notifications. Mail (2): \u201cInvoice due\u201d, \u201cLunch?\u201d.");
+    // Nothing on, nothing new, no weather (not set): said so, or left out.
+    const std::string seen = "+Notifications …: 1, 0 not looked at yet.\n6\tFiles\tseen\t130\tCopied\t2 files";
+    CHECK(quickAnswer("what's my day like", m, {packed(14, "!No weather yet", "+No events on those days.", seen)}) ==
+          "Good afternoon. It's Tuesday, December 22. Nothing on your calendar today. No new notifications.");
+    CHECK(quickAnswer("brief me", m, {packed(20, sky, "!The Calendar service didn't answer.", "+There are no notifications.")}) ==
+          "Good evening. It's Tuesday, December 22. Weather in Seoul: Clear, 3°C. I couldn't read the calendar. No new notifications.");
+    // Notifications the person wouldn't let be read: not mentioned.
+    CHECK(quickAnswer("brief me", m, {packed(9, "!x", "+No events on those days.", "+The person said no, so the notifications weren't read.")}) ==
+          "Good morning. It's Tuesday, December 22. Nothing on your calendar today.");
+    CHECK(quickAnswer("좋은 아침", m, {packed(7, sky, events, fresh)}) ==
+          "좋은 아침이에요. 오늘은 12월 22일 화요일이에요. Seoul 날씨: Clear, 3°C. 오늘 일정: 종일 Mom's birthday, 오전 10시 Dentist, 오후 5시 Call Mom. "
+          "놓친 알림이 2개 있어요. Mail 2개: \u201cInvoice due\u201d, \u201cLunch?\u201d.");
+    CHECK(quickAnswer("오늘 하루 어때", m, {packed(19, "!x", "+No events on those days.", seen)}) ==
+          "좋은 저녁이에요. 오늘은 12월 22일 화요일이에요. 오늘 일정은 없어요. 새 알림은 없어요.");
+}
+
 int main() {
     memoryCommands();
     calendarLooks();
@@ -542,6 +584,7 @@ int main() {
     weather();
     answers();
     notices();
+    mornings();
     if (failures) return 1;
     std::puts("quick: all passed");
     return 0;

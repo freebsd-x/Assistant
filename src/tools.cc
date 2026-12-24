@@ -1510,6 +1510,7 @@ std::string toolActivity(const std::string& name) {
     if (name == "choose_file") return tr("waiting for you to choose a file");
     if (name == "read_copied_text") return tr("reading what you copied");
     if (name == "list_notifications") return tr("looking at your notifications");
+    if (name == "morning_summary") return tr("looking at your day");
     if (name == "clear_notifications") return tr("clearing notifications");
     return name;
 }

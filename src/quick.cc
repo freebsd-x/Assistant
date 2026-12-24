@@ -301,6 +301,29 @@ std::optional<QuickCommand> weather(const std::string& s) {
     return std::nullopt;
 }
 
+// "Good morning", "What's my day like?", "brief me"; "좋은 아침", "오늘 하루 어때?",
+// "아침 브리핑 해 줘". The day at once: the weather, today's calendar (reminders are in
+// it) and the notifications missed. All said here (morningSaid).
+std::optional<QuickCommand> morning(const std::string& s) {
+    static const regex en(
+        "^(?:good morning|morning|good afternoon|good evening)(?:,? [a-z]+)?$|"
+        "^(?:what's|what is|whats|how's|how is) my day(?: (?:like|looking|look like|going to be like|today))?$|"
+        "^how does my day look(?: like)?(?: today)?$|^what does my day look like(?: today)?$|"
+        "^(?:brief me|catch me up|give me (?:my |the |a )?(?:rundown|briefing|brief|summary))(?: for (?:today|the day))?$|"
+        "^(?:(?:my|the|a) )?(?:morning|daily|day's) (?:summary|briefing|brief|rundown)$|"
+        "^(?:give me|read|tell me|what's|what is)(?: me)? (?:my|the) (?:morning|daily) (?:summary|briefing|brief|rundown)$|"
+        "^(?:summarize|sum up|plan) my day$");
+    static const regex ko(
+        "^(?:좋은 아침|굿모닝|굿 모닝)(?:이야|이에요|입니다|요)?$|"
+        "^(?:오늘 )?하루(?:가|는)? ?(?:어때|어때요|어떻게 돼|어떻게 돼요|어떨까|알려 ?줘|알려 ?주세요|요약해 ?줘|요약해 ?주세요|정리해 ?줘|정리해 ?주세요)$|"
+        "^(?:오늘|아침|하루|오늘 하루)(?:의)? (?:브리핑|요약)(?: ?(?:해 ?줘|해 ?주세요|알려 ?줘|보여 ?줘|부탁해))?$|"
+        "^브리핑(?: ?(?:해 ?줘|해 ?주세요))?$");
+    if (!std::regex_match(s, en) && !std::regex_match(s, ko)) return std::nullopt;
+    QuickCommand q;
+    q.tool = "morning_summary";
+    return q;
+}
+
 // ── The calendar: days and times as said ─────────────────────────────────────
 // "tomorrow", "this Friday", "next Monday", "December 25", "this week"; "내일",
 // "이번 주 금요일", "다음 주 월요일", "12월 25일", "이번 주말". Weeks start on Monday.
@@ -1221,6 +1244,7 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     if (auto q = setting(s)) return q;
     if (auto q = weather(s)) return q;
     const int today = todayOf(now);
+    if (auto q = morning(s)) return q;
     if (auto q = calendarLook(s, today)) return q;
     if (auto q = calendarAdd(s, question, today)) return q;
     if (auto q = reminderList(s)) return q;
@@ -1263,6 +1287,24 @@ ToolOutput runQuick(const QuickCommand& q) {
         Json args = Json::object();
         args.set("level", level);
         return runTool("set_volume", args);
+    }
+    if (q.tool == "morning_summary") {   // the parts morningSaid reads, a \x1f between them
+        const std::time_t now = std::time(nullptr);
+        struct tm lt{};
+        localtime_r(&now, &lt);
+        const int today = todayOf(now);
+        Json day = Json::object();
+        day.set("from_date", personal::dayText(today));
+        day.set("to_date", personal::dayText(today));
+        std::string packed = "morning\x1f" + std::to_string(today) + "\x1f" + std::to_string(lt.tm_hour);
+        for (const auto& [tool, args] : {std::pair<const char*, Json>{"get_weather", Json::object()}, {"list_calendar_events", day},
+                                         {"list_notifications", Json::object()}}) {
+            const ToolOutput part = runTool(tool, args);
+            std::string text = part.text;
+            std::erase(text, '\x1f');
+            packed += std::string("\x1f") + (part.error ? "!" : "+") + text;
+        }
+        return {packed};
     }
     if (q.tool == "cancel_reminder" && q.or_notices) {
         const ToolOutput r = runTool(q.tool, q.args);
@@ -1378,6 +1420,62 @@ std::string clearedSaid(const std::string& text, bool ko) {
 
 }  // namespace
 
+namespace {
+
+// The morning summary, from runQuick's parts: "Good morning. It's Friday, December 25.
+// Seoul: Clear, 3°C. Today: 10 AM Dentist, 5 PM Call Mom. You missed 2 notifications.
+// Mail (2): …". A part that couldn't be read is left out (the calendar's is said).
+std::string morningSaid(const std::string& packed, bool ko) {
+    std::vector<std::string> part;
+    for (size_t at = 0;;) {
+        const size_t sep = packed.find('\x1f', at);
+        part.push_back(packed.substr(at, sep == std::string::npos ? std::string::npos : sep - at));
+        if (sep == std::string::npos) break;
+        at = sep + 1;
+    }
+    if (part.size() != 6 || part[0] != "morning") return packed;
+    const int today = std::atoi(part[1].c_str()), hour = std::atoi(part[2].c_str());
+    const auto ok = [&](size_t i) { return !part[i].empty() && part[i][0] == '+'; };
+    const auto text = [&](size_t i) { return part[i].empty() ? std::string() : part[i].substr(1); };
+    std::string said;
+    if (ko) said = std::string(hour >= 5 && hour < 12 ? "좋은 아침이에요." : hour >= 18 || hour < 5 ? "좋은 저녁이에요." : "안녕하세요.") +
+                   " 오늘은 " + dateKo(today) + "이에요.";
+    else said = std::string(hour >= 5 && hour < 12 ? "Good morning." : hour >= 18 || hour < 5 ? "Good evening." : "Good afternoon.") +
+                " It's " + dateEn(today) + ".";
+    // "Seoul: Clear, 3°C (feels like 1°C), humidity …": the place, the sky and the heat.
+    static const regex weather("^(.*?): (.*?), (-?\\d+)°C.*$");
+    smatch m;
+    const std::string w = text(3);
+    if (ok(3) && std::regex_match(w, m, weather)) {
+        const std::string place = m[1].str(), sky = m[2].str(), heat = m[3].str() + "°C";
+        if (ko) said += place.empty() ? " 날씨: " + sky + ", " + heat + "." : " " + place + " 날씨: " + sky + ", " + heat + ".";
+        else said += place.empty() ? " Weather: " + sky + ", " + heat + "." : " Weather in " + place + ": " + sky + ", " + heat + ".";
+    }
+    if (ok(4)) {
+        QuickCommand day;
+        day.tool = "list_calendar_events";
+        day.args.set("from_date", personal::dayText(today));
+        day.args.set("to_date", personal::dayText(today));
+        day.when_en = "today";
+        day.when_ko = "오늘";
+        std::string events = eventsSaid(day, {text(4)}, ko);
+        // (the date was said above)
+        const std::string dated = ko ? "오늘(" + dateKo(today) + ")" : "Today (" + dateEn(today) + ")";
+        if (events.rfind(dated, 0) == 0) events = (ko ? "오늘" : "Today") + events.substr(dated.size());
+        said += " " + events;
+    } else {
+        said += ko ? " 캘린더를 읽지 못했어요." : " I couldn't read the calendar.";
+    }
+    if (ok(5) && text(5).rfind("The person said no", 0) != 0) {
+        const std::string n = noticesSaid(text(5), ko);
+        if (n.rfind("You missed", 0) == 0 || n.rfind("놓친 알림", 0) == 0) said += " " + n;
+        else said += ko ? " 새 알림은 없어요." : " No new notifications.";
+    }
+    return said;
+}
+
+}  // namespace
+
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
     if (out.text.rfind("notices:", 0) == 0) {   // "메일 알림 지워 줘": no such reminder, so its notifications
@@ -1471,6 +1569,7 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
     // "2026-12-22 17:00 Call Mom", and for one that repeats a tab and how.
     const auto titleOf = [](const std::string& line) { return line.substr(17, line.find('\t') == std::string::npos ? std::string::npos : line.find('\t') - 17); };
     const auto ruleOf = [](const std::string& line) { const size_t t = line.find('\t'); return t == std::string::npos ? std::string() : line.substr(t + 1); };
+    if (q.tool == "morning_summary") return morningSaid(out.text, ko);
     if (q.tool == "list_notifications") return noticesSaid(out.text, ko);
     if (q.tool == "clear_notifications") return clearedSaid(out.text, ko);
     if (q.tool == "list_reminders") {
