@@ -7,7 +7,8 @@
 // mode, brightness, Bluetooth or Wi-Fi (Settings asks the person); start a timer
 // or set an alarm, and list them (Clock asks); read a text file the person
 // chooses in the desktop's file chooser (choosing it is their yes); read the text
-// they copied (asked first). What changes something here is asked first (setAsk).
+// they copied (asked first); read the notifications (asked first for a model elsewhere)
+// and clear some when the person asks. What changes something here is asked first (setAsk).
 
 #include "json.h"
 
@@ -38,6 +39,10 @@ void setToolBus(fbx::xkit::XBusClient* xbus);
 // Asked before a tool changes something ("set the volume to 30%"): true = go
 // ahead. Called on the worker thread, it waits for the person's answer. Unset: no.
 void setAsk(std::function<bool(const std::string& what)> ask);
+
+// What the person said this turn, in their own words (not a file's or a tool's): what
+// clears notifications needs them to have asked for it, so a notification can't.
+void setUserWords(const std::string& words);
 
 // Whether Stop was pressed: a tool that waits (for an answer in Settings) gives up.
 void setStopped(std::function<bool()> stopped);

@@ -5,10 +5,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <regex>
 #include <vector>
 
 #include <shared/personal_data.h>
+#include <xkit/translator.h>
 
 namespace assistant {
 
@@ -1047,10 +1049,14 @@ std::optional<QuickCommand> reminderCancel(const std::string& s) {
     static const regex en1("^(?:cancel|delete|remove|clear|drop|stop|turn off)(?: the| my)? reminders? (?:to|about|for|of) (.+)$");
     static const regex en2("^(?:cancel|delete|remove|clear|drop|stop|turn off)(?: the| my)? (.+?) reminders?$");
     static const regex en3("^stop reminding me (?:to|about|of) (.+)$");
-    static const regex ko("^(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? ?(?:취소|삭제|지워|없애|그만|꺼)(?:해)? ?(?:줘|줘요|주세요|줄래)?$");
+    static const regex ko("^(.+?) ?(리마인더|알림)(?:은|는|을|를|들|들을)? ?(?:다 |모두 |전부 )?(취소|삭제|지워|없애|그만|꺼)(?:해)? ?(?:줘|줘요|주세요|줄래)?$");
     smatch m;
-    if (!std::regex_match(s, m, en1) && !std::regex_match(s, m, en2) && !std::regex_match(s, m, en3) && !std::regex_match(s, m, ko))
+    bool or_notices = false;
+    if (std::regex_match(s, m, ko)) {
+        or_notices = m[2].str() == "알림" && (m[3].str() == "삭제" || m[3].str() == "지워" || m[3].str() == "없애");
+    } else if (!std::regex_match(s, m, en1) && !std::regex_match(s, m, en2) && !std::regex_match(s, m, en3)) {
         return std::nullopt;
+    }
     std::string about = m[1].str();
     static const regex ko_said("(?:하라는|으라는|라는|하라고 한|라고 한)$");
     about = std::regex_replace(about, ko_said, "");
@@ -1060,6 +1066,50 @@ std::optional<QuickCommand> reminderCancel(const std::string& s) {
     QuickCommand q;
     q.tool = "cancel_reminder";
     q.args.set("about", about);
+    q.or_notices = or_notices;
+    return q;
+}
+
+// ── Notifications ──
+// "What did I miss?", "any notifications?"; "뭐 놓쳤어?", "알림 뭐 왔어?". Read here and
+// answered here: what others wrote to the person goes to no model.
+std::optional<QuickCommand> noticeList(const std::string& s) {
+    static const regex en("^(?:what did i miss|did i miss anything|have i missed anything|what have i missed|what's new|anything new|"
+                          "any (?:new )?notifications|(?:do i have|are there|have i got|did i get) any (?:new )?notifications|"
+                          "what are my notifications|what notifications do i have|(?:read|show|tell|check)(?: me)? (?:my|the)(?: new)? notifications|"
+                          "(?:my|new) notifications)$");
+    static const regex ko("^(?:(?:내가|제가) )?(?:뭐|뭘|무엇을) 놓쳤(?:어|어요|지|나|나요|을까)$|^놓친 (?:거|것|알림)(?: ?있어| ?있어요| ?있나| ?뭐야| ?뭐 ?있어)?$|"
+                          "^(?:새 )?알림(?:이|은)? ?(?:뭐 ?왔어|뭐 ?왔어요|왔어|왔어요|있어|있어요|뭐 ?있어|뭐 ?있어요|뭐야)$|"
+                          "^(?:새 )?알림(?:을|들)? ?(?:읽어|보여|알려) ?(?:줘|주세요)$");
+    if (!std::regex_match(s, en) && !std::regex_match(s, ko)) return std::nullopt;
+    QuickCommand q;
+    q.tool = "list_notifications";
+    return q;
+}
+
+// "Clear the Mail notifications", "dismiss notifications from Calendar"; "메일에서 온 알림
+// 지워 줘", "알림 다 지워 줘" (which app's? all of everyone's at once can't be).
+std::optional<QuickCommand> noticeClear(const std::string& s) {
+    static const regex en("^(?:clear|dismiss|delete|remove)(?: all)?(?: of)?(?: the| my)?(?: (.+?))? notifications?(?: from (.+))?$");
+    static const regex ko_from("^(.+?)(?:에서|한테서|로부터) 온 알림(?:을|들을|들)? ?(?:다 |모두 |전부 )?(?:지워|삭제해|없애) ?(?:줘|줘요|주세요|줄래)?$");
+    static const regex ko_all("^(?:모든 |전체 )?알림(?:을|들을|들)? ?(?:다 |모두 |전부 )?(?:지워|삭제해|없애) ?(?:줘|줘요|주세요|줄래)?$");
+    smatch m;
+    std::string app;
+    if (std::regex_match(s, m, en)) {
+        app = m[2].matched ? m[2].str() : m[1].str();
+        if (app.find("reminder") != std::string::npos) return std::nullopt;
+    } else if (std::regex_match(s, m, ko_from)) {
+        app = m[1].str();
+    } else if (!std::regex_match(s, ko_all)) {
+        return std::nullopt;
+    }
+    tidy(app);
+    static const regex every("^(?:all|every|all the|all my|new|old|those|these|them)$");
+    if (std::regex_match(app, every)) app.clear();
+    QuickCommand q;
+    q.tool = "clear_notifications";
+    q.args.set("app", app);
+    q.args.set("id", 0);
     return q;
 }
 
@@ -1174,6 +1224,8 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     if (auto q = calendarLook(s, today)) return q;
     if (auto q = calendarAdd(s, question, today)) return q;
     if (auto q = reminderList(s)) return q;
+    if (auto q = noticeList(s)) return q;
+    if (auto q = noticeClear(s)) return q;
     if (auto q = reminderSkip(s, today)) return q;
     if (auto q = reminderCancel(s)) return q;
     if (auto q = reminderSnooze(s)) return q;
@@ -1212,11 +1264,127 @@ ToolOutput runQuick(const QuickCommand& q) {
         args.set("level", level);
         return runTool("set_volume", args);
     }
+    if (q.tool == "cancel_reminder" && q.or_notices) {
+        const ToolOutput r = runTool(q.tool, q.args);
+        if (r.error || r.text != "none") return r;
+        Json args = Json::object();
+        args.set("app", q.args["about"].str());
+        args.set("id", 0);
+        ToolOutput n = runTool("clear_notifications", args);
+        n.text = "notices:" + n.text;
+        return n;
+    }
     return runTool(q.tool, q.args);
 }
 
+namespace {
+
+// "3 minutes ago", "3분 전".
+std::string agoSaid(long minutes, bool ko) {
+    if (minutes < 1) return ko ? "방금" : "just now";
+    if (minutes < 60) return ko ? std::to_string(minutes) + "분 전" : std::to_string(minutes) + (minutes == 1 ? " minute ago" : " minutes ago");
+    const long hours = minutes / 60;
+    if (hours < 24) return ko ? std::to_string(hours) + "시간 전" : std::to_string(hours) + (hours == 1 ? " hour ago" : " hours ago");
+    const long days = hours / 24;
+    if (days == 1) return ko ? "어제" : "yesterday";
+    return ko ? std::to_string(days) + "일 전" : std::to_string(days) + " days ago";
+}
+
+// list_notifications' lines: id, app, new or seen, minutes ago, title, message.
+struct NoticeLine { std::string app, title; bool fresh; long minutes; };
+std::vector<NoticeLine> noticeLines(const std::string& text) {
+    std::vector<NoticeLine> out;
+    for (size_t at = text.find('\n'); at != std::string::npos && at < text.size();) {
+        size_t nl = text.find('\n', at + 1);
+        const std::string line = text.substr(at + 1, nl == std::string::npos ? std::string::npos : nl - at - 1);
+        at = nl;
+        std::vector<std::string> f;
+        for (size_t a = 0;;) {
+            const size_t t = line.find('\t', a);
+            f.push_back(line.substr(a, t == std::string::npos ? std::string::npos : t - a));
+            if (t == std::string::npos) break;
+            a = t + 1;
+        }
+        if (f.size() < 6) continue;
+        long minutes = 0;
+        try { minutes = std::stol(f[3]); } catch (...) {}
+        out.push_back({f[1], f[4].empty() ? f[5] : f[4], f[2] == "new", minutes});
+    }
+    return out;
+}
+
+// "What did I miss?" said back: the new ones by app, newest app first; else the latest.
+std::string noticesSaid(const std::string& text, bool ko) {
+    const auto all = noticeLines(text);
+    if (all.empty()) return ko ? "알림이 없어요." : "You don't have any notifications.";
+    const auto quoted = [](const std::string& t) { return "\u201c" + t + "\u201d"; };
+    const auto appSaid = [ko](const std::string& a) { return ko ? fbx::xkit::tr(a) : a; };
+    std::vector<std::string> apps;   // newest first
+    std::map<std::string, std::vector<const NoticeLine*>> fresh;
+    for (const NoticeLine& n : all) {
+        if (!n.fresh) continue;
+        if (!fresh.contains(n.app)) apps.push_back(n.app);
+        fresh[n.app].push_back(&n);
+    }
+    if (apps.empty()) {
+        const NoticeLine& n = all.front();
+        const std::string total = std::to_string(all.size());
+        if (ko) return "새 알림은 없어요. 가장 최근 것은 " + appSaid(n.app) + "의 " + quoted(n.title) + "(" + agoSaid(n.minutes, true) + ")이고, 모두 " + total + "개예요.";
+        return "Nothing new. The latest is from " + n.app + ": " + quoted(n.title) + ", " + agoSaid(n.minutes, false) +
+               (all.size() == 1 ? "." : ". You have " + total + " in all.");
+    }
+    size_t count = 0;
+    for (const auto& [a, l] : fresh) count += l.size();
+    std::string said;
+    size_t told_apps = 0, told = 0;
+    for (const std::string& a : apps) {
+        if (++told_apps > 3) break;
+        const auto& l = fresh[a];
+        std::string titles;
+        for (size_t i = 0; i < l.size() && i < 2; ++i) titles += (i ? ", " : "") + quoted(l[i]->title);
+        if (l.size() > 2) titles += ko ? " 외 " + std::to_string(l.size() - 2) + "개" : " and " + std::to_string(l.size() - 2) + " more";
+        if (ko) said += " " + appSaid(a) + (l.size() > 1 ? " " + std::to_string(l.size()) + "개" : "") + ": " + titles + ".";
+        else said += " " + a + (l.size() > 1 ? " (" + std::to_string(l.size()) + ")" : "") + ": " + titles + ".";
+        told += l.size();
+    }
+    if (apps.size() > 3) {
+        const std::string more = std::to_string(count - told), others = std::to_string(apps.size() - 3);
+        said += ko ? " 그 밖에 다른 앱 " + others + "곳에서 " + more + "개가 더 있어요."
+                   : " And " + more + " more from " + others + (apps.size() - 3 == 1 ? " other app." : " other apps.");
+    }
+    if (ko) return "놓친 알림이 " + std::to_string(count) + "개 있어요." + said;
+    return (count == 1 ? std::string("You missed one notification.") : "You missed " + std::to_string(count) + " notifications.") + said;
+}
+
+// What clear_notifications did, said back.
+std::string clearedSaid(const std::string& text, bool ko) {
+    static const regex many("^Cleared (\\d+) notifications from (.+)\\.$");
+    static const regex one("^Cleared the notification \"(.*)\" from (.+)\\.$");
+    static const regex none("^There are no notifications from (.+)\\.$");
+    static const regex which("^Say which app's notifications to clear.*They're from: (.+)\\.$");
+    smatch m;
+    if (std::regex_match(text, m, many))
+        return ko ? fbx::xkit::tr(m[2].str()) + " 알림 " + m[1].str() + "개를 지웠어요." : "Cleared " + m[1].str() + " notifications from " + m[2].str() + ".";
+    if (std::regex_match(text, m, one))
+        return ko ? fbx::xkit::tr(m[2].str()) + " 알림을 지웠어요: \u201c" + m[1].str() + "\u201d." : "Cleared the notification from " + m[2].str() + ": \u201c" + m[1].str() + "\u201d.";
+    if (std::regex_match(text, m, none))
+        return ko ? m[1].str() + " 알림은 없어요." : "There are no notifications from " + m[1].str() + ".";
+    if (std::regex_match(text, m, which))
+        return ko ? "어느 앱 알림을 지울까요? 이런 앱에서 왔어요: " + m[1].str() + "."
+                  : "Which app's notifications should I clear? They're from " + m[1].str() + ".";
+    if (text.rfind("Say which app's", 0) == 0) return ko ? "지울 알림이 없어요." : "There are no notifications to clear.";
+    return text;
+}
+
+}  // namespace
+
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
+    if (out.text.rfind("notices:", 0) == 0) {   // "메일 알림 지워 줘": no such reminder, so its notifications
+        QuickCommand n;
+        n.tool = "clear_notifications";
+        return quickAnswer(question, n, {out.text.substr(8), out.error});
+    }
     if (out.error && (q.tool == "add_reminder" || q.tool == "move_reminder") && out.text.find("in the past") != std::string::npos)
         return ko ? "그 시간은 이미 지났어요. 언제 알려 드릴까요?" : "That time has already gone by. When should I remind you?";
     if (out.error && q.tool == "add_calendar_event" && out.text.find("in the past") != std::string::npos)
@@ -1303,6 +1471,8 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
     // "2026-12-22 17:00 Call Mom", and for one that repeats a tab and how.
     const auto titleOf = [](const std::string& line) { return line.substr(17, line.find('\t') == std::string::npos ? std::string::npos : line.find('\t') - 17); };
     const auto ruleOf = [](const std::string& line) { const size_t t = line.find('\t'); return t == std::string::npos ? std::string() : line.substr(t + 1); };
+    if (q.tool == "list_notifications") return noticesSaid(out.text, ko);
+    if (q.tool == "clear_notifications") return clearedSaid(out.text, ko);
     if (q.tool == "list_reminders") {
         std::vector<std::string> said;
         for (size_t at = 0; at < out.text.size();) {

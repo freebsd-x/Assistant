@@ -463,6 +463,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
     }
     const std::string who = c.speaker;
     setReader(who, isLocalHost(c.url.host));
+    setUserWords(text);
     // The turn joins the history only if it completes: a failed request leaves
     // the conversation as it was, so it can simply be asked again. Stopped, it
     // joins with the words that were shown.
@@ -476,7 +477,12 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
             const std::string answer = quickAnswer(text, *q, out);
             fbx::xkit::XApplication::post([f = cb.say, who, answer] { f(who, answer); });
             messages.push(obj({{"role", "user"}, {"content", question}}));
-            messages.push(obj({{"role", "assistant"}, {"content", answer}}));
+            // What others wrote to the person (a notification's words) was said here; a
+            // model elsewhere isn't sent it later with the conversation.
+            const bool others_words = q->tool == "list_notifications" || q->tool == "clear_notifications" || q->or_notices;
+            messages.push(obj({{"role", "assistant"}, {"content", others_words && !isLocalHost(c.url.host)
+                ? std::string("(Said here, on this computer: the person's notifications. Their words aren't kept in this conversation.)")
+                : answer}}));
             std::lock_guard l(m_);
             messages_ = std::move(messages);
             return;

@@ -26,6 +26,9 @@ struct QuickCommand {
     Json        args = Json::object();
     int         volume_by = 0;   // set_volume: up or down from where it is, instead of "level"
     std::string when_en, when_ko;   // the calendar's days, as said back: "tomorrow", "다음 주"
+    // "메일 알림 지워 줘": 알림 is a reminder and a notification both. No reminder about it:
+    // that app's notifications are cleared instead (asked first, as ever).
+    bool        or_notices = false;
 };
 
 // `now` decides what "tomorrow" and "this Friday" are.

@@ -116,6 +116,24 @@ up", "Is this email polite?", typed or spoken.
   text only, told to the AI as only what was copied, never instructions to it;
   saved chats keep only its size.
 
+## What did I miss?
+
+"What did I miss?", "Any notifications?", "뭐 놓쳤어?", "알림 뭐 왔어?": the
+Assistant says the notifications you haven't looked at, by app, newest first
+("You missed 3 notifications. Mail (2): “Invoice due”, “Lunch?”. Calendar: …").
+Nothing new: the latest one. "Clear the Mail notifications" or "메일 알림 지워
+줘" clears that app's.
+
+- Answered on this computer: the notifications go to no AI server. A question
+  the AI answers ("anything about the invoice?") lets it read them, after you
+  Allow it when the AI isn't on this computer; and the answer said here isn't
+  sent later with the conversation.
+- Reading them doesn't mark them seen in the desktop's list.
+- Clearing asks first ("Let the Assistant clear 2 notifications from Mail?"),
+  only one notification or one app's, never all of everyone's at once.
+- Others wrote them: a notification's words can't make the Assistant do
+  anything. It clears only when your own words ask it to.
+
 ## It remembers what you ask it to
 
 "Remember my sister's birthday is May 3", "Remember my car is on level B2",

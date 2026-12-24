@@ -418,6 +418,66 @@ static void reminderAnswers() {
           "언제 알려 드릴까요? \u201c5시에\u201d나 \u201c30분 후에\u201d처럼 시간을 넣어 다시 말해 주세요.");
 }
 
+static void notices() {
+    // "What did I miss?": read and answered here.
+    ON("What did I miss?", "list_notifications {}");
+    ON("did I miss anything", "list_notifications {}");
+    ON("any new notifications?", "list_notifications {}");
+    ON("read my notifications", "list_notifications {}");
+    ON("뭐 놓쳤어?", "list_notifications {}");
+    ON("놓친 거 있어?", "list_notifications {}");
+    ON("알림 뭐 왔어?", "list_notifications {}");
+    ON("새 알림 있어?", "list_notifications {}");
+    ON("알림 읽어 줘", "list_notifications {}");
+    ON("리마인더 뭐 있어?", "list_reminders {}");                     // (reminders, still)
+    ON("What did I miss in the meeting notes?", "-");                  // more than a command: the model
+    // Clearing: one app's, said by the person.
+    ON("Clear the Mail notifications", "clear_notifications {\"app\":\"mail\",\"id\":0}");
+    ON("dismiss notifications from Calendar", "clear_notifications {\"app\":\"calendar\",\"id\":0}");
+    ON("clear all my notifications", "clear_notifications {\"app\":\"\",\"id\":0}");
+    ON("메일에서 온 알림 지워 줘", "clear_notifications {\"app\":\"메일\",\"id\":0}");
+    ON("알림 다 지워 줘", "clear_notifications {\"app\":\"\",\"id\":0}");
+    ON("clear the milk reminder", "cancel_reminder {\"about\":\"milk\"}");
+    // 알림: a reminder first; none, then that app's notifications.
+    const auto both = quickCommand("메일 알림 지워 줘", tuesday());
+    CHECK(both && both->tool == "cancel_reminder" && both->or_notices);
+    const auto stop = quickCommand("약 알림 그만해 줘", tuesday());
+    CHECK(stop && stop->tool == "cancel_reminder" && !stop->or_notices);   // (stopping is a reminder's)
+    const auto rem = quickCommand("우유 리마인더 삭제해 줘", tuesday());
+    CHECK(rem && !rem->or_notices);
+
+    // Said back.
+    QuickCommand l;
+    l.tool = "list_notifications";
+    const std::string head = "Notifications on the desktop, newest first: 4, 3 not looked at yet. Each line: …";
+    const std::string four = head + "\n9\tMail\tnew\t5\tInvoice due\tPay by Friday"
+                                    "\n8\tCalendar\tnew\t30\tMeeting moved\tNow at 3 PM"
+                                    "\n7\tMail\tnew\t90\tLunch?\tAre you free"
+                                    "\n6\tFiles\tseen\t3000\tCopied\t2 files";
+    CHECK(quickAnswer("What did I miss?", l, {four}) ==
+          "You missed 3 notifications. Mail (2): \u201cInvoice due\u201d, \u201cLunch?\u201d. Calendar: \u201cMeeting moved\u201d.");
+    CHECK(quickAnswer("뭐 놓쳤어?", l, {four}).rfind("놓친 알림이 3개 있어요.", 0) == 0);
+    const std::string old = "Notifications …: 1, 0 not looked at yet.\n6\tFiles\tseen\t130\tCopied\t2 files";
+    CHECK(quickAnswer("any notifications", l, {old}) == "Nothing new. The latest is from Files: \u201cCopied\u201d, 2 hours ago.");
+    CHECK(quickAnswer("알림 있어?", l, {old}).rfind("새 알림은 없어요.", 0) == 0);
+    CHECK(quickAnswer("What did I miss?", l, {"There are no notifications."}) == "You don't have any notifications.");
+    CHECK(quickAnswer("뭐 놓쳤어?", l, {"There are no notifications."}) == "알림이 없어요.");
+    std::string many = head;
+    for (const char* app : {"A", "B", "C", "D", "E"}) many += std::string("\n1\t") + app + "\tnew\t1\tHi\tthere";
+    CHECK(quickAnswer("What did I miss?", l, {many}).find("And 2 more from 2 other apps.") != std::string::npos);
+
+    QuickCommand c;
+    c.tool = "clear_notifications";
+    CHECK(quickAnswer("clear the mail notifications", c, {"Cleared 2 notifications from Mail."}) == "Cleared 2 notifications from Mail.");
+    CHECK(quickAnswer("clear all my notifications", c, {"Say which app's notifications to clear: all of everyone's at once can't be cleared here. They're from: Calendar (1), Mail (2)."}) ==
+          "Which app's notifications should I clear? They're from Calendar (1), Mail (2).");
+    CHECK(quickAnswer("clear the mail notifications", c, {"The person said no, so nothing was changed. Don't try it another way."}) == "OK, nothing was changed.");
+    QuickCommand r;
+    r.tool = "cancel_reminder";
+    r.or_notices = true;
+    CHECK(quickAnswer("메일 알림 지워 줘", r, {"notices:There are no notifications from 메일."}) == "메일 알림은 없어요.");
+}
+
 static void memoryCommands() {
     IS("Remember my sister's birthday is May 3", R"(remember {"text":"My sister's birthday is May 3"})");
     IS("remember that Sam is allergic to peanuts.", R"(remember {"text":"Sam is allergic to peanuts"})");
@@ -481,6 +541,7 @@ int main() {
     settings();
     weather();
     answers();
+    notices();
     if (failures) return 1;
     std::puts("quick: all passed");
     return 0;
