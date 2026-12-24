@@ -267,8 +267,11 @@ static void calendarAnswers() {
 }
 
 #define SNOOZE(about, minutes) "snooze_reminder {\"about\":\"" about "\",\"minutes\":" minutes "}"
-#define MOVE(about, date, time) "move_reminder {\"about\":\"" about "\",\"date\":\"" date "\",\"time\":\"" time "\"}"
-#define REMIND(title, date, time) "add_reminder {\"title\":\"" title "\",\"date\":\"" date "\",\"time\":\"" time "\"}"
+#define MOVE(about, date, time) "move_reminder {\"about\":\"" about "\",\"date\":\"" date "\",\"time\":\"" time "\",\"just_next\":false}"
+#define MOVE_DAY(about, date, time) "move_reminder {\"about\":\"" about "\",\"date\":\"" date "\",\"time\":\"" time "\",\"just_next\":true}"
+#define AGAIN(title, date, time, repeat, days) "add_reminder {\"title\":\"" title "\",\"date\":\"" date "\",\"time\":\"" time "\",\"repeat\":\"" repeat "\",\"days\":\"" days "\"}"
+#define REMIND(title, date, time) AGAIN(title, date, time, "", "")
+#define SKIP(about, date) "skip_reminder {\"about\":\"" about "\",\"date\":\"" date "\"}"
 
 static void reminders() {   // (Tuesday 2026-12-22, 10:00)
     ON("Remind me to call Mom at 5", REMIND("Call Mom", "2026-12-22", "17:00"));
@@ -312,12 +315,34 @@ static void reminders() {   // (Tuesday 2026-12-22, 10:00)
     ON("우유 알림 1시간 뒤에 다시 알려 주세요", SNOOZE("우유", "60"));
     // Moved: a day or a time; what isn't said stays.
     ON("Move the milk reminder to 5 pm", MOVE("milk", "", "17:00"));
-    ON("move my milk reminder to tomorrow", MOVE("milk", "2026-12-23", ""));
-    ON("Change the reminder to call Mom to tomorrow at 9", MOVE("call mom", "2026-12-23", "09:00"));
-    ON("push the dentist reminder to Friday at 3 pm", MOVE("dentist", "2026-12-25", "15:00"));
-    ON("우유 알림 내일 오후 3시로 옮겨 줘", MOVE("우유", "2026-12-23", "15:00"));
-    ON("엄마한테 전화하라는 알림 금요일로 바꿔 줘", MOVE("엄마한테 전화", "2026-12-25", ""));
+    ON("move my milk reminder to tomorrow", MOVE_DAY("milk", "2026-12-23", ""));
+    ON("Change the reminder to call Mom to tomorrow at 9", MOVE_DAY("call mom", "2026-12-23", "09:00"));
+    ON("push the dentist reminder to Friday at 3 pm", MOVE_DAY("dentist", "2026-12-25", "15:00"));
+    ON("우유 알림 내일 오후 3시로 옮겨 줘", MOVE_DAY("우유", "2026-12-23", "15:00"));
+    ON("엄마한테 전화하라는 알림 금요일로 바꿔 줘", MOVE_DAY("엄마한테 전화", "2026-12-25", ""));
     ON("move the milk reminder to the kitchen list", "-");
+    // Again and again (Tuesday 2026-12-22, 10:00).
+    ON("Remind me every day at 8 to take my medicine", AGAIN("Take my medicine", "2026-12-23", "08:00", "daily", ""));
+    ON("remind me every Monday at 9 to take out the trash", AGAIN("Take out the trash", "2026-12-28", "09:00", "weekly", "mon"));
+    ON("Remind me every weekday at 7:30 to stretch", AGAIN("Stretch", "2026-12-23", "07:30", "weekdays", ""));
+    ON("remind me to water the plants every Monday and Thursday at 6 pm", AGAIN("Water the plants", "2026-12-24", "18:00", "weekly", "mon thu"));
+    ON("remind me every morning to take my vitamins", AGAIN("Take my vitamins", "2026-12-23", "09:00", "daily", ""));
+    ON("remind me every month to pay the rent", AGAIN("Pay the rent", "2026-12-23", "09:00", "monthly", ""));
+    ON("remind me to call Grandma every week at 11", AGAIN("Call Grandma", "2026-12-22", "11:00", "weekly", "tue"));
+    ON("remind me to submit the weekly report at 5", REMIND("Submit the weekly report", "2026-12-22", "17:00"));
+    ON("매일 아침 8시에 약 먹으라고 알려 줘", AGAIN("약 먹기", "2026-12-23", "08:00", "daily", ""));
+    ON("매주 월요일 9시에 쓰레기 버리라고 알려 줘", AGAIN("쓰레기 버리기", "2026-12-28", "09:00", "weekly", "mon"));
+    ON("매주 월요일과 목요일 오후 6시에 화분에 물 주라고 알려 줘", AGAIN("화분에 물 주기", "2026-12-24", "18:00", "weekly", "mon thu"));
+    ON("평일마다 오전 7시에 운동하라고 알려 줘", AGAIN("운동하기", "2026-12-23", "07:00", "weekdays", ""));
+    ON("화요일마다 오후 3시에 회의 리마인더 설정해 줘", AGAIN("회의", "2026-12-22", "15:00", "weekly", "tue"));
+    ON("Skip tomorrow's trash reminder", SKIP("trash", "2026-12-23"));
+    ON("skip the medicine reminder today", SKIP("medicine", "2026-12-22"));
+    ON("skip the trash reminder", SKIP("trash", ""));
+    ON("내일 쓰레기 알림 건너뛰어 줘", SKIP("쓰레기", "2026-12-23"));
+    ON("약 알림 오늘은 쉬어 줘", SKIP("약", "2026-12-22"));
+    ON("Stop the trash reminder", "cancel_reminder {\"about\":\"trash\"}");
+    ON("stop reminding me to take my medicine", "cancel_reminder {\"about\":\"take my medicine\"}");
+    ON("약 알림 그만해 줘", "cancel_reminder {\"about\":\"약\"}");
     // Not reminders here: the model's, or someone else's.
     ON("remind me", "-");
     ON("remind me at 5", "-");
@@ -340,6 +365,27 @@ static void reminderAnswers() {
     CHECK(quickAnswer("x", ask("Cancel the milk reminder"), {"canceled:2030-01-05 09:00 Buy milk"}) ==
           "Canceled the reminder: Buy milk (on Saturday, January 5 at 9 AM).");
     CHECK(quickAnswer("x", ask("Cancel the milk reminder"), {"none"}) == "I couldn't find a reminder like that.");
+    CHECK(quickAnswer("x", ask("What are my reminders?"), {"2030-01-07 09:00 Take out the trash\tEvery week on Mon\n"}) ==
+          "You have one reminder: Take out the trash (Every week on Mon, next on Monday, January 7 at 9 AM).");
+    CHECK(quickAnswer("x", ask("Stop the trash reminder"), {"canceled:2030-01-07 09:00 Take out the trash\tEvery week on Mon"}) ==
+          "Stopped the reminder: Take out the trash (Every week on Mon).");
+    CHECK(quickAnswer("x", ask("skip the trash reminder"), {"skipped:2030-01-07 09:00 Take out the trash\tEvery week on Mon"}) ==
+          "OK, I'll skip it on Monday, January 7 at 9 AM: Take out the trash.");
+    CHECK(quickAnswer("x", ask("skip the milk reminder"), {"once:2030-01-05 09:00 Buy milk"}) ==
+          "That reminder doesn't repeat (on Saturday, January 5 at 9 AM). Say cancel to remove it.");
+    CHECK(quickAnswer("x", ask("skip the milk reminder"), {"none"}) == "I couldn't find a reminder like that.");
+    CHECK(quickAnswer("내일 쓰레기 알림 건너뛰어 줘", ask("내일 쓰레기 알림 건너뛰어 줘"), {"skipped:2030-01-07 09:00 쓰레기 버리기\t매주 월"}) ==
+          "1월 7일 월요일 오전 9시 알림은 건너뛸게요: 쓰레기 버리기.");
+    CHECK(quickAnswer("x", ask("Move the trash reminder to 10 am"), {"moved:2030-01-07 10:00 Take out the trash\tEvery week on Mon"}) ==
+          "OK, from now on I'll remind you at 10 AM: Take out the trash (Every week on Mon).");
+    CHECK(quickAnswer("x", ask("remind me every Monday at 9 to take out the trash"), {"added"}) ==
+          "OK, I'll remind you every Monday at 9 AM: Take out the trash.");
+    CHECK(quickAnswer("x", ask("remind me to water the plants every Monday and Thursday at 6 pm"), {"added"}) ==
+          "OK, I'll remind you every Monday and Thursday at 6 PM: Water the plants.");
+    CHECK(quickAnswer("매주 월요일 9시에 쓰레기 버리라고 알려 줘", ask("매주 월요일 9시에 쓰레기 버리라고 알려 줘"), {"added"}) ==
+          "매주 월요일 오전 9시에 알려 드릴게요: 쓰레기 버리기.");
+    CHECK(quickAnswer("평일마다 오전 7시에 운동하라고 알려 줘", ask("평일마다 오전 7시에 운동하라고 알려 줘"), {"added"}) ==
+          "평일마다 오전 7시에 알려 드릴게요: 운동하기.");
     CHECK(quickAnswer("우유 리마인더 취소해 줘", ask("우유 리마인더 취소해 줘"), {"canceled:2030-01-05 09:00 우유 사기"}) ==
           "1월 5일 토요일 오전 9시 알림을 취소했어요: 우유 사기.");
     CHECK(quickAnswer("x", ask("Snooze"), {"snoozed:2030-01-05 10:10 Buy milk"}) ==

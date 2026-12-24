@@ -74,8 +74,16 @@ shopping list"), goes to the AI.
   off, brings it again then (10 minutes if you don't say). Both ask first, and
   only reminders it added can be moved: Calendar changes only their time, and
   keeps any notes you gave them there.
+- Again and again: "Remind me every Monday at 9 to take out the trash",
+  "every day at 8", "every weekday", "every Monday and Thursday", "every month";
+  "매일 아침 8시에 약 먹으라고 알려 줘", "매주 월요일", "평일마다", "화요일마다". It
+  goes in the Calendar as an event that repeats, from the next such day.
+  "Skip tomorrow's trash reminder" ("내일 쓰레기 알림 건너뛰어 줘") leaves out one
+  day; "Stop the trash reminder" ("약 알림 그만해 줘") ends it. Moving it to
+  another time moves all of them; moving it to another day, or snoozing it,
+  moves just that one.
 - All of this is understood here, without the AI. The AI can add, list and
-  cancel, move and snooze them too, for wordings this doesn't catch.
+  cancel, skip, move and snooze them too, for wordings this doesn't catch.
 
 ## Ask about a file
 

@@ -832,6 +832,81 @@ std::optional<double> takeLater(std::string& s) {
     return std::nullopt;
 }
 
+// How often it's said to be: "every day", "every Monday and Thursday", "on weekdays",
+// "every month"; "매일 아침", "매주 월요일", "화요일마다", "평일마다", "매달". Cut out of s.
+struct Again {
+    std::string repeat;     // add_reminder's: daily, weekdays, weekly, monthly, yearly
+    uint8_t days = 0;       // weekly: bit 0 Sunday …; 0 = the first day's
+    Days::Part part = Days::None;
+};
+std::optional<Again> takeAgain(std::string& s) {
+    static const std::string en_day = "(?:mon|tues|wednes|thurs|fri|satur|sun)day";
+    static const regex en("(?:^| )(every day|everyday|each day|every (morning|evening|night)|each (morning|evening|night)|"
+                          "every weekday|on weekdays|every weekend|on weekends|every week|every month|every year|"
+                          "every " + en_day + "(?:(?:,? and|,) " + en_day + ")*|on " + en_day + "s(?:(?:,? and|,) " + en_day + "s)*)(?= |$)");
+    static const std::string ko_day = "(?:월|화|수|목|금|토|일)요일";
+    static const regex ko("(?:^| )(매일(?: (아침|저녁|밤))?|날마다|평일(?:마다|에는|에)?|주말(?:마다|에는|에)?|"
+                          "매주(?: (?:" + ko_day + "(?:,| |과 |와 |하고 |이랑 |랑 )?)*" + ko_day + ")?|"
+                          "(?:" + ko_day + "(?:,| |과 |와 |하고 |이랑 |랑 )?)*" + ko_day + "마다|매달|매월|매년|해마다)(?:에는|에)?(?= |$)");
+    Again a;
+    std::string said, part;
+    if (auto g = cut(s, en)) {
+        said = (*g)[1];
+        part = (*g)[2].empty() ? (*g)[3] : (*g)[2];
+        static const char* kEn[] = {"sun", "mon", "tues", "wednes", "thurs", "fri", "satur"};
+        for (int i = 0; i < 7; ++i) if (said.find(std::string(kEn[i]) + "day") != std::string::npos) a.days |= 1u << i;
+        if (a.days) a.repeat = "weekly";
+        else if (said.find("weekday") != std::string::npos) a.repeat = "weekdays";
+        else if (said.find("weekend") != std::string::npos) { a.repeat = "weekly"; a.days = 0x41; }
+        else if (said.find("week") != std::string::npos) a.repeat = "weekly";
+        else if (said.find("month") != std::string::npos) a.repeat = "monthly";
+        else if (said.find("year") != std::string::npos) a.repeat = "yearly";
+        else a.repeat = "daily";
+        a.part = part == "morning" ? Days::Morning : part == "evening" ? Days::Evening : part == "night" ? Days::Night : Days::None;
+        return a;
+    }
+    if (auto g = cut(s, ko)) {
+        said = (*g)[1];
+        part = (*g)[2];
+        static const char* kKo[] = {"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"};
+        for (int i = 0; i < 7; ++i) if (said.find(kKo[i]) != std::string::npos) a.days |= 1u << i;
+        if (a.days) a.repeat = "weekly";
+        else if (said.rfind("평일", 0) == 0) a.repeat = "weekdays";
+        else if (said.rfind("주말", 0) == 0) { a.repeat = "weekly"; a.days = 0x41; }
+        else if (said.rfind("매주", 0) == 0) a.repeat = "weekly";
+        else if (said.rfind("매달", 0) == 0 || said.rfind("매월", 0) == 0) a.repeat = "monthly";
+        else if (said.rfind("매년", 0) == 0 || said.rfind("해마다", 0) == 0) a.repeat = "yearly";
+        else a.repeat = "daily";
+        a.part = part == "아침" ? Days::Morning : part == "저녁" ? Days::Evening : part == "밤" ? Days::Night : Days::None;
+        return a;
+    }
+    return std::nullopt;
+}
+
+// "every Monday and Thursday", "매주 월요일, 목요일"; with day the first.
+std::string againSaid(const Again& a, int day, bool ko) {
+    if (a.repeat == "daily") return ko ? "매일" : "every day";
+    if (a.repeat == "weekdays") return ko ? "평일마다" : "every weekday";
+    if (a.repeat == "monthly") {
+        const int d = personal::dateOf(day).day;
+        if (ko) return "매달 " + std::to_string(d) + "일";
+        const char* th = d % 10 == 1 && d != 11 ? "st" : d % 10 == 2 && d != 12 ? "nd" : d % 10 == 3 && d != 13 ? "rd" : "th";
+        return "every month on the " + std::to_string(d) + th;
+    }
+    if (a.repeat == "yearly") {
+        const personal::Date d = personal::dateOf(day);
+        return ko ? "매년 " + std::to_string(d.month) + "월 " + std::to_string(d.day) + "일"
+                  : std::string("every year on ") + kMonthEn[d.month - 1] + " " + std::to_string(d.day);
+    }
+    const uint8_t bits = a.days ? a.days : static_cast<uint8_t>(1u << personal::weekdayOf(day));
+    if (bits == 0x41) return ko ? "주말마다" : "every weekend";
+    std::vector<std::string> on;
+    for (int i = 1; i <= 7; ++i) if (bits >> (i % 7) & 1) on.emplace_back(ko ? kWeekdayKo[i % 7] : kWeekdayEn[i % 7]);
+    std::string out = ko ? "매주 " : "every ";
+    for (size_t i = 0; i < on.size(); ++i) out += (i == 0 ? "" : ko ? ", " : i + 1 == on.size() ? " and " : ", ") + on[i];
+    return out;
+}
+
 // "Remind me to call Mom at 5", "Remind me at 9 tomorrow to take my medicine",
 // "Remind me in 20 minutes to check the oven", "Set a reminder for 5pm to call Mom";
 // "5시에 엄마한테 전화하라고 알려 줘", "내일 아침 9시에 약 먹으라고 알려 줘", "30분 후에
@@ -868,7 +943,19 @@ std::optional<QuickCommand> reminder(const std::string& question, const std::str
         en_when = d == today ? "today" : d == today + 1 ? "tomorrow" : "on " + dateEn(d);
         ko_when = d == today ? "오늘" : d == today + 1 ? "내일" : dateKo(d);
     };
-    if (const auto later = takeLater(body)) {
+    const auto again = takeAgain(body);
+    if (again) {
+        const auto days = takeDays(body, today, false);
+        const Days::Part part = days && days->part != Days::None ? days->part : again->part;
+        auto time = takeTime(body, part);
+        if (!time) time = partTime(body, part);
+        at = time ? time->h * 60 + time->m : 9 * 60;
+        day = days ? days->from : at > minute_now ? today : today + 1;
+        if (again->days) while (!(again->days >> personal::weekdayOf(day) & 1)) ++day;
+        const std::string clock_en = timeSaid(at / 60, at % 60, false), clock_ko = timeSaid(at / 60, at % 60, true);
+        en_when = againSaid(*again, day, false) + " at " + clock_en;
+        ko_when = againSaid(*again, day, true) + " " + clock_ko;
+    } else if (const auto later = takeLater(body)) {
         if (*later < 1 || *later > 7 * 24 * 60) return std::nullopt;
         const std::time_t due = now + static_cast<std::time_t>(std::lround(*later * 60));
         struct tm d{};
@@ -929,6 +1016,14 @@ std::optional<QuickCommand> reminder(const std::string& question, const std::str
     q.args.set("title", title);
     q.args.set("date", day == personal::kNoDay ? std::string() : personal::dayText(day));
     q.args.set("time", day == personal::kNoDay ? std::string() : hhmm(at / 60, at % 60));
+    std::string on;
+    if (again && again->repeat == "weekly") {
+        static const char* kAbbr[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
+        const uint8_t bits = again->days ? again->days : static_cast<uint8_t>(1u << personal::weekdayOf(day));
+        for (int i = 0; i < 7; ++i) if (bits >> i & 1) on += (on.empty() ? "" : " ") + std::string(kAbbr[i]);
+    }
+    q.args.set("repeat", again ? again->repeat : std::string());
+    q.args.set("days", on);
     q.when_en = en_when;
     q.when_ko = ko_when;
     return q;
@@ -949,11 +1044,13 @@ std::optional<QuickCommand> reminderList(const std::string& s) {
 }
 
 std::optional<QuickCommand> reminderCancel(const std::string& s) {
-    static const regex en1("^(?:cancel|delete|remove|clear|drop)(?: the| my)? reminder (?:to|about|for|of) (.+)$");
-    static const regex en2("^(?:cancel|delete|remove|clear|drop)(?: the| my)? (.+?) reminder$");
-    static const regex ko("^(.+?) ?(?:리마인더|알림)(?:을|를)? ?(?:취소|삭제|지워|없애)(?:해)? ?(?:줘|줘요|주세요|줄래)?$");
+    static const regex en1("^(?:cancel|delete|remove|clear|drop|stop|turn off)(?: the| my)? reminders? (?:to|about|for|of) (.+)$");
+    static const regex en2("^(?:cancel|delete|remove|clear|drop|stop|turn off)(?: the| my)? (.+?) reminders?$");
+    static const regex en3("^stop reminding me (?:to|about|of) (.+)$");
+    static const regex ko("^(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? ?(?:취소|삭제|지워|없애|그만|꺼)(?:해)? ?(?:줘|줘요|주세요|줄래)?$");
     smatch m;
-    if (!std::regex_match(s, m, en1) && !std::regex_match(s, m, en2) && !std::regex_match(s, m, ko)) return std::nullopt;
+    if (!std::regex_match(s, m, en1) && !std::regex_match(s, m, en2) && !std::regex_match(s, m, en3) && !std::regex_match(s, m, ko))
+        return std::nullopt;
     std::string about = m[1].str();
     static const regex ko_said("(?:하라는|으라는|라는|하라고 한|라고 한)$");
     about = std::regex_replace(about, ko_said, "");
@@ -963,6 +1060,28 @@ std::optional<QuickCommand> reminderCancel(const std::string& s) {
     QuickCommand q;
     q.tool = "cancel_reminder";
     q.args.set("about", about);
+    return q;
+}
+
+// "Skip tomorrow's trash reminder", "Skip the medicine reminder today"; "내일 쓰레기 알림
+// 건너뛰어 줘", "약 알림 오늘은 쉬어 줘". No day: its next one.
+std::optional<QuickCommand> reminderSkip(const std::string& s, int today) {
+    static const regex en("^skip(?: just)? (?:the |my )?(?:(today|tomorrow|next)(?:'s)? )?(.+?) reminder(?: (?:for )?(today|tomorrow|this time|this once|just this once|once))?$");
+    static const regex ko("^(?:(오늘|내일|이번)(?:은|에는|만)? )?(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? (?:(오늘|내일|이번에?|이번만|한 ?번만?)(?:은|는)? )?"
+                          "(?:건너뛰어|쉬어|빼) ?(?:줘|줘요|주세요|줄래)?$");
+    smatch m;
+    if (!std::regex_match(s, m, en) && !std::regex_match(s, m, ko)) return std::nullopt;
+    std::string about = m[2].str();
+    const std::string when = m[1].matched ? m[1].str() : m[3].str();
+    static const regex ko_said("(?:하라는|으라는|라는|하라고 한|라고 한)$");
+    about = std::regex_replace(about, ko_said, "");
+    tidy(about);
+    if (about.empty()) return std::nullopt;
+    QuickCommand q;
+    q.tool = "skip_reminder";
+    q.args.set("about", about);
+    q.args.set("date", when == "today" || when == "오늘" ? personal::dayText(today)
+                       : when == "tomorrow" || when == "내일" ? personal::dayText(today + 1) : std::string());
     return q;
 }
 
@@ -1029,6 +1148,7 @@ std::optional<QuickCommand> reminderMove(const std::string& s, int today) {
     q.args.set("about", about);
     q.args.set("date", days ? personal::dayText(days->from) : std::string());
     q.args.set("time", time ? hhmm(time->h, time->m) : std::string());
+    q.args.set("just_next", days.has_value());   // (of one that repeats: a day said is that one day)
     return q;
 }
 
@@ -1054,6 +1174,7 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     if (auto q = calendarLook(s, today)) return q;
     if (auto q = calendarAdd(s, question, today)) return q;
     if (auto q = reminderList(s)) return q;
+    if (auto q = reminderSkip(s, today)) return q;
     if (auto q = reminderCancel(s)) return q;
     if (auto q = reminderSnooze(s)) return q;
     if (auto q = reminderMove(s, today)) return q;
@@ -1179,6 +1300,9 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
                        : " And " + std::to_string(items.size() - 20) + " more, in Chats.";
         return said;
     }
+    // "2026-12-22 17:00 Call Mom", and for one that repeats a tab and how.
+    const auto titleOf = [](const std::string& line) { return line.substr(17, line.find('\t') == std::string::npos ? std::string::npos : line.find('\t') - 17); };
+    const auto ruleOf = [](const std::string& line) { const size_t t = line.find('\t'); return t == std::string::npos ? std::string() : line.substr(t + 1); };
     if (q.tool == "list_reminders") {
         std::vector<std::string> said;
         for (size_t at = 0; at < out.text.size();) {
@@ -1186,7 +1310,10 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
             if (nl == std::string::npos) nl = out.text.size();
             const std::string line = out.text.substr(at, nl - at);
             at = nl + 1;
-            if (line.size() > 17) said.push_back(reminderWhen(line, ko) + (ko ? " " : ", ") + line.substr(17));
+            if (line.size() <= 17) continue;
+            const std::string rule = ruleOf(line);
+            if (rule.empty()) said.push_back(reminderWhen(line, ko) + (ko ? " " : ", ") + titleOf(line));
+            else said.push_back(titleOf(line) + " (" + rule + (ko ? ", 다음: " : ", next ") + reminderWhen(line, ko) + ")");
         }
         if (said.empty()) return ko ? "설정된 알림이 없어요." : "You don't have any reminders.";
         std::string list;
@@ -1199,8 +1326,24 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         if (out.text.rfind("canceled:", 0) != 0) return ko ? "그런 알림을 찾지 못했어요." : "I couldn't find a reminder like that.";
         const std::string line = out.text.substr(9);
         if (line.size() < 17) return out.text;
-        if (ko) return reminderWhen(line, true) + " 알림을 취소했어요: " + line.substr(17) + ".";
-        return "Canceled the reminder: " + line.substr(17) + " (" + reminderWhen(line, false) + ").";
+        if (!ruleOf(line).empty()) {
+            if (ko) return "반복 알림을 그만했어요: " + titleOf(line) + " (" + ruleOf(line) + ").";
+            return "Stopped the reminder: " + titleOf(line) + " (" + ruleOf(line) + ").";
+        }
+        if (ko) return reminderWhen(line, true) + " 알림을 취소했어요: " + titleOf(line) + ".";
+        return "Canceled the reminder: " + titleOf(line) + " (" + reminderWhen(line, false) + ").";
+    }
+    if (q.tool == "skip_reminder") {
+        const bool once = out.text.rfind("once:", 0) == 0;
+        if (!once && out.text.rfind("skipped:", 0) != 0) return ko ? "그런 알림을 찾지 못했어요." : "I couldn't find a reminder like that.";
+        const std::string line = out.text.substr(once ? 5 : 8);
+        if (line.size() < 17) return out.text;
+        if (once) {
+            if (ko) return "그 알림은 반복되지 않아요(" + reminderWhen(line, true) + "). 없애려면 취소해 달라고 말해 주세요.";
+            return "That reminder doesn't repeat (" + reminderWhen(line, false) + "). Say cancel to remove it.";
+        }
+        if (ko) return reminderWhen(line, true) + " 알림은 건너뛸게요: " + titleOf(line) + ".";
+        return "OK, I'll skip it " + reminderWhen(line, false) + ": " + titleOf(line) + ".";
     }
     if (q.tool == "move_reminder" || q.tool == "snooze_reminder") {
         const bool moved = q.tool == "move_reminder";
@@ -1212,8 +1355,13 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         }
         const std::string line = out.text.substr(head.size());
         if (line.size() < 17) return out.text;
-        if (ko) return reminderWhen(line, true) + "에 다시 알려 드릴게요: " + line.substr(17) + ".";
-        return "OK, I'll remind you " + reminderWhen(line, false) + " instead: " + line.substr(17) + ".";
+        if (!ruleOf(line).empty()) {   // (all of them, at a new time)
+            const int h = std::stoi(line.substr(11, 2)), mi = std::stoi(line.substr(14, 2));
+            if (ko) return "앞으로 " + timeSaid(h, mi, true) + "에 알려 드릴게요: " + titleOf(line) + " (" + ruleOf(line) + ").";
+            return "OK, from now on I'll remind you at " + timeSaid(h, mi, false) + ": " + titleOf(line) + " (" + ruleOf(line) + ").";
+        }
+        if (ko) return reminderWhen(line, true) + "에 다시 알려 드릴게요: " + titleOf(line) + ".";
+        return "OK, I'll remind you " + reminderWhen(line, false) + " instead: " + titleOf(line) + ".";
     }
     if (q.tool == "add_reminder") {
         if (out.text == "when")

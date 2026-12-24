@@ -201,22 +201,34 @@ const std::vector<ToolSpec>& toolSpecs() {
         rem.set("title", prop("string", "What to remind them of, as a short to-do: \"Call Mom\"."));
         rem.set("date", prop("string", "Date as YYYY-MM-DD."));
         rem.set("time", prop("string", "When, as 24-hour HH:MM."));
-        t.push_back({"add_reminder", "Remind the person at a time: a notification then, kept as a short event in their "
-                     "Calendar. They're asked first (Allow / Don't Allow).",
-                     strictObject(std::move(rem), {"title", "date", "time"})});
-        t.push_back({"list_reminders", "The reminders set (add_reminder) still to come: one a line, \"YYYY-MM-DD HH:MM what\".",
+        rem.set("repeat", prop("string", "\"\" for once; or \"daily\", \"weekdays\" (Monday to Friday), \"weekly\", "
+                               "\"monthly\" or \"yearly\", from date on."));
+        rem.set("days", prop("string", "For weekly: the days, as \"mon wed fri\"; \"\" for date's own weekday."));
+        t.push_back({"add_reminder", "Remind the person at a time, once or again and again: a notification then, kept as a "
+                     "short event in their Calendar. They're asked first (Allow / Don't Allow).",
+                     strictObject(std::move(rem), {"title", "date", "time", "repeat", "days"})});
+        t.push_back({"list_reminders", "The reminders set (add_reminder) still to come: one a line, \"YYYY-MM-DD HH:MM what\" "
+                     "(the next time), and for one that repeats a tab and how it repeats.",
                      strictObject(Json::object(), {})});
         Json cancel = Json::object();
         cancel.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
-        t.push_back({"cancel_reminder", "Cancel one of the reminders set (only those; not other calendar events). "
-                     "Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
+        t.push_back({"cancel_reminder", "Cancel one of the reminders set (only those; not other calendar events); one "
+                     "that repeats stops altogether. Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
+        Json skip = Json::object();
+        skip.set("about", prop("string", "Words of the reminder meant: \"trash\", \"medicine\"."));
+        skip.set("date", prop("string", "The day to skip, YYYY-MM-DD; \"\" for its next one."));
+        t.push_back({"skip_reminder", "Skip one day of a reminder that repeats; the others stay. Returns \"skipped:<that "
+                     "day's>\", \"once:<it>\" if it doesn't repeat (cancel_reminder removes that) or \"none\".",
+                     strictObject(std::move(skip), {"about", "date"})});
         Json move = Json::object();
         move.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
         move.set("date", prop("string", "The new date, YYYY-MM-DD; \"\" keeps its day."));
         move.set("time", prop("string", "The new time, 24-hour HH:MM; \"\" keeps its time."));
+        move.set("just_next", prop("boolean", "Of one that repeats: true moves only its next one (to date and time), "
+                                   "false the time of all of them (date is then not used)."));
         t.push_back({"move_reminder", "Move one of the reminders set (only those) to another day or time. They're "
                      "asked first. Returns \"moved:<it, as it is now>\" or \"none\".",
-                     strictObject(std::move(move), {"about", "date", "time"})});
+                     strictObject(std::move(move), {"about", "date", "time", "just_next"})});
         Json snooze = Json::object();
         snooze.set("about", prop("string", "Words of the reminder meant; \"\" for the one that just went off."));
         snooze.set("minutes", prop("integer", "How many minutes from now to remind them again; 10 if they don't say."));
@@ -419,7 +431,7 @@ std::string lower(std::string s);
 // The reminders it added (the compositor marks what it adds) still to come, soonest
 // first: this month and the next twelve. With `back`, also those that went off in
 // that many minutes before now.
-struct Reminder { uint32_t id; int day, minute; std::string title; };
+struct Reminder { uint32_t id; int day, minute; std::string title, rule; };   // rule: how it repeats; "" once
 std::optional<std::vector<Reminder>> comingReminders(int back = 0) {
     const std::time_t now = std::time(nullptr) - static_cast<std::time_t>(back) * 60;
     struct tm lt{};
@@ -441,7 +453,8 @@ std::optional<std::vector<Reminder>> comingReminders(int back = 0) {
             const uint8_t mine = kCalendarRemindAtStart | kCalendarByAssistant;
             const int on = personal::dayOf(p.year_, p.month_, p.day_), at = p.hour_ * 60 + p.minute_;
             if ((p.flags_ & mine) == mine && (on > today || (on == today && at > minute_now - (back ? 1 : 0))))
-                out.push_back({p.event_id_, on, at, field(p.title_, sizeof(p.title_))});
+                out.push_back({p.event_id_, on, at, field(p.title_, sizeof(p.title_)),
+                               (p.flags_ & kCalendarRepeats) ? field(p.repeat_, sizeof(p.repeat_)) : std::string()});
             if (page + 1 >= p.total_) break;
         }
         if (++month > 12) { month = 1; ++year; }
@@ -455,7 +468,7 @@ std::optional<std::vector<Reminder>> comingReminders(int back = 0) {
 std::string reminderLine(const Reminder& r) {
     char at[8];
     std::snprintf(at, sizeof(at), "%02d:%02d", r.minute / 60, r.minute % 60);
-    return personal::dayText(r.day) + " " + at + " " + r.title;
+    return personal::dayText(r.day) + " " + at + " " + r.title + (r.rule.empty() ? "" : "\t" + r.rule);
 }
 
 // "2026-12-22 17:00 Call Mom" a line; "" for none.
@@ -463,7 +476,8 @@ ToolOutput toolListReminders() {
     const auto all = comingReminders();
     if (!all) return {"The Calendar service didn't answer.", true};
     std::string out;
-    for (const Reminder& r : *all) out += reminderLine(r) + "\n";
+    std::set<uint32_t> told;   // (one that repeats: its next time only)
+    for (const Reminder& r : *all) if (told.insert(r.id).second) out += reminderLine(r) + "\n";
     return {out};
 }
 
@@ -510,9 +524,36 @@ ToolOutput toolCancelReminder(const Json& in) {
     return {"canceled:" + reminderLine(*best)};
 }
 
+// "skipped:<that day's>", "once:<it>" or "none". The others of it stay.
+ToolOutput toolSkipReminder(const Json& in) {
+    const auto all = comingReminders();
+    if (!all) return {"The Calendar service didn't answer.", true};
+    const Reminder* r = reminderMeant(*all, in["about"].str());
+    if (!r) return {"none"};
+    if (r->rule.empty()) return {"once:" + reminderLine(*r)};
+    if (const std::string& date = in["date"].str(); !date.empty()) {
+        const int day = personal::dayFrom(date);
+        if (day == personal::kNoDay) return {"The date must be YYYY-MM-DD.", true};
+        const uint32_t id = r->id;
+        r = nullptr;
+        for (const Reminder& x : *all) if (x.id == id && x.day == day) { r = &x; break; }
+        if (!r) return {"That reminder isn't on " + date + ".", true};
+    }
+    CalendarChange ch{};
+    ch.id_ = r->id;
+    ch.only_day_ = 1;
+    ch.day_ = r->day;
+    auto res = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::DeleteEvent), &ch, sizeof(ch));
+    if (!res) return {"The Calendar service didn't answer.", true};
+    if (!replyAs<CalendarSaved>(*res).ok_) return {"Calendar didn't let it be skipped.", true};
+    return {"skipped:" + reminderLine(*r)};
+}
+
 // Put it on another day or at another time, once the person says yes. Only its time
 // goes: Calendar keeps the rest as it is.
-ToolOutput moveReminder(const Reminder& r, int day, int minute, const std::string& asked, const std::string& done) {
+// Of one that repeats, `only_that_day` takes that one day out of it as one of its own;
+// otherwise they all go to the new time.
+ToolOutput moveReminder(const Reminder& r, int day, int minute, bool only_that_day, const std::string& asked, const std::string& done) {
     if (!allowed(asked)) return kRefused;
     personal::Event e;
     e.id = r.id;
@@ -523,12 +564,13 @@ ToolOutput moveReminder(const Reminder& r, int day, int minute, const std::strin
     e.remind_at_start = true;
     CalendarChange ch{};
     ch.id_ = r.id;
+    ch.only_day_ = only_that_day ? 1 : 0;
     ch.day_ = r.day;
     auto res = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::UpdateEvent), &ch, sizeof(ch),
                            std::chrono::seconds(5), personal::writeAll<personal::Event>({e}));
     if (!res) return {"The Calendar service didn't answer.", true};
     if (!replyAs<CalendarSaved>(*res).ok_) return {"Calendar didn't let it be changed.", true};
-    return {done + ":" + reminderLine({r.id, day, minute, r.title})};
+    return {done + ":" + reminderLine({r.id, day, minute, r.title, only_that_day ? std::string() : r.rule})};
 }
 
 std::string clockText(int minute) {
@@ -546,8 +588,10 @@ ToolOutput toolMoveReminder(const Json& in) {
     const std::string& date = in["date"].str();
     const std::string& time = in["time"].str();
     if (date.empty() && time.empty()) return {"Say the new date or time.", true};
+    const bool repeats = !r->rule.empty(), just_next = repeats && in["just_next"].boolean(false);
+    if (repeats && !just_next && time.empty()) return {"Of all of them only the time moves: say the new time, or just_next.", true};
     int day = r->day, minute = r->minute;
-    if (!date.empty()) {
+    if (!date.empty() && (!repeats || just_next)) {
         day = personal::dayFrom(date);
         if (day == personal::kNoDay) return {"The date must be YYYY-MM-DD.", true};
     }
@@ -567,7 +611,10 @@ ToolOutput toolMoveReminder(const Json& in) {
     if (std::mktime(&due) <= std::time(nullptr))
         return {personal::dayText(day) + " " + clockText(minute) + " is in the past. Ask the person when.", true};
     if (day == r->day && minute == r->minute) return {"moved:" + reminderLine(*r)};
-    return moveReminder(*r, day, minute,
+    if (repeats && !just_next)
+        return moveReminder(*r, day, minute, false,
+                            trf("move the reminder “{0}” ({1}) to {2}", {r->title, r->rule, clockText(minute)}), "moved");
+    return moveReminder(*r, day, minute, repeats,
                         trf("move the reminder “{0}” to {1} at {2}", {r->title, personal::dayText(day), clockText(minute)}), "moved");
 }
 
@@ -590,9 +637,47 @@ ToolOutput toolSnoozeReminder(const Json& in) {
     struct tm d{};
     localtime_r(&due, &d);
     const int day = personal::dayOf(d.tm_year + 1900, d.tm_mon + 1, d.tm_mday), minute = d.tm_hour * 60 + d.tm_min;
-    return moveReminder(*r, day, minute,
+    return moveReminder(*r, day, minute, !r->rule.empty(),
                         trf("remind you “{0}” again at {1}", {r->title, day == today ? clockText(minute) : personal::dayText(day) + " " + clockText(minute)}),
                         "snoozed");
+}
+
+// How often, as the person is asked it: "every Monday, Wednesday", "매달 5일".
+std::string oftenAsked(personal::Repeat repeat, uint8_t weekdays, int day) {
+    static constexpr const char* kDay[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    switch (repeat) {
+    case personal::Repeat::Daily: return tr("every day");
+    case personal::Repeat::Weekly: {
+        if (weekdays == 0x3E) return tr("every weekday");
+        std::string on;
+        for (int i = 1; i <= 7; ++i)
+            if ((weekdays ? weekdays : 1u << personal::weekdayOf(day)) >> (i % 7) & 1) on += (on.empty() ? "" : ", ") + tr(kDay[i % 7]);
+        return trf("every {0}", {on});
+    }
+    case personal::Repeat::Monthly: return trf("every month on day {0}", {std::to_string(personal::dateOf(day).day)});
+    case personal::Repeat::Yearly: return trf("every year on {0}", {personal::dayText(day).substr(5)});
+    default: return {};
+    }
+}
+
+// "mon wed fri" as Calendar's weekdays (bit 0 Sunday); nullopt for a word that isn't one.
+std::optional<uint8_t> weekdaysIn(const std::string& s) {
+    static constexpr const char* kDay[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
+    uint8_t bits = 0;
+    std::string w;
+    for (const char c : lower(s) + " ") {
+        if (c == ' ' || c == ',') {
+            if (w.empty()) continue;
+            int i = 0;
+            while (i < 7 && w.rfind(kDay[i], 0) != 0) ++i;
+            if (i == 7) return std::nullopt;
+            bits |= 1u << i;
+            w.clear();
+        } else {
+            w += c;
+        }
+    }
+    return bits;
 }
 
 ToolOutput toolAddReminder(const Json& in) {
@@ -621,9 +706,36 @@ ToolOutput toolAddReminder(const Json& in) {
     ev.end_minute_ = static_cast<uint8_t>(end % 60);
     remindAtStart(ev);
     copyField(ev.title_, sizeof(ev.title_), title);
-    if (!allowed(trf("remind you “{0}” on {1} at {2} (it goes in the calendar)", {title, in["date"].str(), in["time"].str()})))
+    // Again and again: the whole event, how it repeats with it.
+    const std::string& repeat = in["repeat"].str();
+    std::string text;
+    if (!repeat.empty()) {
+        personal::Event e;
+        e.day = personal::dayOf(y, mo, d);
+        e.start = ev.hour_ * 60 + ev.minute_;
+        e.end = end;
+        e.title = title;
+        e.remind_at_start = true;
+        if (repeat == "daily") e.repeat = personal::Repeat::Daily;
+        else if (repeat == "weekly" || repeat == "weekdays") e.repeat = personal::Repeat::Weekly;
+        else if (repeat == "monthly") e.repeat = personal::Repeat::Monthly;
+        else if (repeat == "yearly") e.repeat = personal::Repeat::Yearly;
+        else return {"repeat must be \"\", daily, weekdays, weekly, monthly or yearly.", true};
+        if (repeat == "weekdays") e.weekdays = 0x3E;
+        else if (repeat == "weekly") {
+            const auto bits = weekdaysIn(in["days"].str());
+            if (!bits) return {"days must be weekdays like \"mon wed fri\".", true};
+            e.weekdays = *bits;
+        }
+        if (!allowed(trf("remind you “{0}” {1} at {2}, from {3} (it goes in the calendar)",
+                         {title, oftenAsked(e.repeat, e.weekdays, e.day), in["time"].str(), in["date"].str()})))
+            return kRefused;
+        text = personal::writeAll<personal::Event>({e});
+    } else if (!allowed(trf("remind you “{0}” on {1} at {2} (it goes in the calendar)", {title, in["date"].str(), in["time"].str()}))) {
         return kRefused;
-    auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev));
+    }
+    auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::AddEvent), &ev, sizeof(ev),
+                         std::chrono::seconds(5), text);
     if (!r) return {"The Calendar service didn't answer.", true};
     if (replyAs<CalendarEvent>(*r).id_ == 0) return {"Calendar refused the reminder.", true};
     return {"added"};
@@ -1181,6 +1293,7 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "add_reminder") return toolAddReminder(input);
     if (name == "list_reminders") return toolListReminders();
     if (name == "cancel_reminder") return toolCancelReminder(input);
+    if (name == "skip_reminder") return toolSkipReminder(input);
     if (name == "move_reminder") return toolMoveReminder(input);
     if (name == "snooze_reminder") return toolSnoozeReminder(input);
     if (name == "list_calendar_events") return toolListEvents(input);
@@ -1211,6 +1324,7 @@ std::string toolActivity(const std::string& name) {
     if (name == "add_reminder") return tr("adding a reminder");
     if (name == "list_reminders") return tr("checking your reminders");
     if (name == "cancel_reminder") return tr("canceling a reminder");
+    if (name == "skip_reminder") return tr("skipping a reminder");
     if (name == "move_reminder") return tr("moving a reminder");
     if (name == "snooze_reminder") return tr("snoozing a reminder");
     if (name == "list_calendar_events") return tr("looking at your calendar");
