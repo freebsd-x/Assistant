@@ -254,6 +254,10 @@ int main(int argc, char* argv[]) {
     // Read-only: it can be selected and copied from, not typed into. Text added at
     // the end keeps a selection, and follows only when scrolled to the bottom.
     transcript->setReadOnly(true);
+    // No box of its own: the chat is the window's, however long (a box as tall as its
+    // text showed as a strip with the light theme's white).
+    transcript->setBackgroundColor(fbx::xkit::kTransparent);
+    transcript->setPadding(12.0f);
     // ("You" and "Assistant" are kept in English in the chat, and shown in the desktop's language.)
     auto line_of = [](const Turn& t) {
         if (t.who.empty()) return t.text;
@@ -331,7 +335,15 @@ int main(int argc, char* argv[]) {
     };
 
     // ── Input row ─────────────────────────────────────────────────────────────
+    // A text field as tall as the buttons and menus beside it, with room around its words
+    // (without, in the light theme it was a thin white strip above its label's line).
+    const auto field = [](TextInputWidget& f) {
+        f.setPadding(8.0f);
+        f.setBorderRadius(fbx::xkit::radius::control);
+        f.setFixedSize(0, 34.0f);   // (as wide as the row gives it)
+    };
     auto input = std::make_shared<TextInputWidget>("");
+    field(*input);
     input->setPlaceholder(tr("Ask the assistant…"));
     input->setFlexGrow(1.0f);
     input->setAutofocus(true);
@@ -608,13 +620,21 @@ int main(int argc, char* argv[]) {
     auto editing = std::make_shared<std::string>(settings.server);   // the server shown in the panel
 
     auto url_input = std::make_shared<TextInputWidget>("");
+    field(*url_input);
+    url_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
     url_input->setFlexGrow(1.0f);
     auto model_input = std::make_shared<TextInputWidget>("");
+    field(*model_input);
+    model_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
     model_input->setFlexGrow(1.0f);
     auto key_input = std::make_shared<TextInputWidget>("");
+    field(*key_input);
+    key_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
     key_input->setPasswordMode(true);
     key_input->setFlexGrow(1.0f);
-    auto name_input = std::make_shared<TextInputWidget>("");   // what you call it (for every server)
+    auto name_input = std::make_shared<TextInputWidget>("");
+    field(*name_input);
+    name_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)   // what you call it (for every server)
     name_input->setPlaceholder(tr("Assistant (or the server's own name)"));
     name_input->setFlexGrow(1.0f);
     static const char* const kSpeakIds[] = {"off", "voice", "always"};
