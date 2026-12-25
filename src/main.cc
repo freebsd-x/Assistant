@@ -1037,7 +1037,7 @@ int main(int argc, char* argv[]) {
     root->setBackgroundColor(kBg);
 
     const char* sock = std::getenv("XBUS_SOCKET");
-    return XApplication::Run(root, sock && *sock ? sock : "/tmp/freebsdx.sock", /*sandboxed=*/false,
+    const int ended = XApplication::Run(root, sock && *sock ? sock : "/tmp/freebsdx.sock", /*sandboxed=*/false,
                              /*is_shell=*/false,
         [listen_at_start](XBusClient& xbus) {
             g_xbus = &xbus;
@@ -1076,4 +1076,10 @@ int main(int argc, char* argv[]) {
                 return true;
             });
         });
+#ifdef ASSISTANT_VOICE
+    // Closed while it listened: the recording ends (and the microphone with it) before what
+    // its thread uses goes.
+    voice.cancel();
+#endif
+    return ended;
 }

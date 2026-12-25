@@ -51,8 +51,10 @@ struct State {
     std::mutex whisper_m;             // one transcription at a time
 };
 
+// Never destroyed: as the program ends, a transcription may still be using it (its thread is
+// detached), and destroying `recorder` while it runs ends the program with an abort.
 State& state() {
-    static State s;
+    static State& s = *new State;
     return s;
 }
 
