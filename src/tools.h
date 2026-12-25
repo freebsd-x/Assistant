@@ -31,6 +31,7 @@ const std::vector<ToolSpec>& toolSpecs();
 struct ToolOutput {
     std::string text;
     bool        error = false;
+    std::string png;    // a picture that goes with the text (look_at_window): never saved (withoutPictures)
 };
 
 // Set once the app is connected (from XApplication::Run's on_init).
@@ -50,6 +51,11 @@ void setStopped(std::function<bool()> stopped);
 // Whom a file's text goes to (the chooser says "Choose a file for Claude"), and
 // whether that model runs on this computer: it gets less of a long file.
 void setReader(const std::string& name, bool on_this_computer);
+
+// Whether the model can be sent pictures (a window, look_at_window), and whose computers
+// a picture goes to, as the person is asked: "Anthropic", "OpenAI", "Google".
+void setPictures(bool sees, const std::string& provider);
+std::string base64(std::string_view bytes);
 
 // A file's text as the AI is sent it, from a file the person chose (an open
 // descriptor: the app is sandboxed): "Text of the file ~/Documents/a.txt (all of it,

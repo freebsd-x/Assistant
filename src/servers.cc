@@ -147,6 +147,7 @@ Json Settings::toJson() const {
         if (!s.url.empty()) o.set("url", s.url);
         if (!s.model.empty()) o.set("model", s.model);
         if (!s.key.empty()) o.set("key", s.key);
+        if (s.pictures) o.set("pictures", true);
         all.set(id, std::move(o));
     }
     j.set("servers", std::move(all));
@@ -166,6 +167,7 @@ Settings Settings::fromJson(const Json& j) {
         e.url = o["url"].str();
         e.model = o["model"].str();
         e.key = o["key"].str();
+        e.pictures = o["pictures"].boolean(false);
     }
     return s;
 }
@@ -200,6 +202,7 @@ bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
     if (url.empty()) { why = fbx::xkit::tr("Enter the server's address in Settings."); return false; }
     if (!parseUrl(url, c.url, why)) return false;
     c.key = e.key;
+    c.pictures = e.pictures;
     if (p.needs_key && c.key.empty()) { why = fbx::xkit::trf("Add your key for {0} in Settings.", {fbx::xkit::tr(p.label)}); return false; }
     c.model = e.model;
     if (c.id == "anthropic") {
@@ -211,6 +214,19 @@ bool resolve(const Settings& s, ServerConfig& out, std::string& why) {
     if (c.model.empty()) { why = fbx::xkit::trf("Enter the model's name for {0} in Settings.", {fbx::xkit::tr(p.label)}); return false; }
     out = c;
     return true;
+}
+
+bool seesPictures(const ServerConfig& c) {
+    const bool cloud = c.id == "anthropic" || c.id == "openai" || c.id == "gemini";
+    return c.pictures || (cloud && !isLocalHost(c.url.host));
+}
+
+std::string providerOf(const ServerConfig& c) {
+    if (isLocalHost(c.url.host)) return fbx::xkit::tr("the AI on this computer");
+    if (c.id == "anthropic") return "Anthropic";
+    if (c.id == "openai") return "OpenAI";
+    if (c.id == "gemini") return "Google";
+    return c.url.host.empty() ? std::string("the AI's server") : c.url.host;
 }
 
 }  // namespace assistant

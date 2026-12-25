@@ -92,6 +92,7 @@ Json anthropicRequest(const ServerConfig& c, const char* system, const Json& mes
     if (c.fallbacks) body.set("fallbacks", "default");
     Json tools = Json::array();
     for (const ToolSpec& t : toolSpecs()) {
+        if (t.name == "look_at_window" && !seesPictures(c)) continue;
         Json d = obj({{"name", t.name}, {"description", t.description}, {"input_schema", t.schema}});
         if (official) d.set("strict", true);
         tools.push(std::move(d));
@@ -135,6 +136,13 @@ Json anthropicResults(const std::vector<ToolCall>& calls, const std::vector<Tool
     Json results = Json::array();
     for (size_t i = 0; i < calls.size(); ++i) {
         Json tr = obj({{"type", "tool_result"}, {"tool_use_id", calls[i].id}, {"content", outputs[i].text}});
+        if (!outputs[i].png.empty()) {   // (a window's picture, beside what it is)
+            Json parts = Json::array();
+            parts.push(obj({{"type", "text"}, {"text", outputs[i].text}}));
+            parts.push(obj({{"type", "image"}, {"source", obj({{"type", "base64"}, {"media_type", "image/png"},
+                                                                 {"data", base64(outputs[i].png)}})}}));
+            tr.set("content", std::move(parts));
+        }
         if (outputs[i].error) tr.set("is_error", true);
         results.push(std::move(tr));
     }
@@ -153,6 +161,7 @@ Json openAiRequest(const ServerConfig& c, const char* system, const Json& messag
     if (with_tools) {
         Json tools = Json::array();
         for (const ToolSpec& t : toolSpecs())
+            if (t.name != "look_at_window" || seesPictures(c))
             tools.push(obj({{"type", "function"},
                             {"function", obj({{"name", t.name}, {"description", t.description}, {"parameters", t.schema}})}}));
         body.set("tools", std::move(tools));
@@ -233,9 +242,44 @@ std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::v
     for (size_t i = 0; i < calls.size(); ++i)
         out.push_back(obj({{"role", "tool"}, {"tool_call_id", calls[i].id},
                            {"content", outputs[i].error ? "Error: " + outputs[i].text : outputs[i].text}}));
+    // A tool's answer is text only here: a window's picture comes after, as the person's.
+    for (size_t i = 0; i < calls.size(); ++i) {
+        if (outputs[i].png.empty()) continue;
+        Json parts = Json::array();
+        parts.push(obj({{"type", "text"}, {"text", "(The picture look_at_window took.)"}}));
+        parts.push(obj({{"type", "image_url"}, {"image_url", obj({{"url", "data:image/png;base64," + base64(outputs[i].png)}})}}));
+        out.push_back(obj({{"role", "user"}, {"content", std::move(parts)}}));
+    }
     return out;
 }
 
+
+Json withoutPictures(const Json& messages) {
+    static const char* kGone = "(A picture of a window was here; it isn't kept.)";
+    const auto picture = [](const Json& b) { return b["type"].str() == "image" || b["type"].str() == "image_url"; };
+    Json out = Json::array();
+    for (const Json& m : messages.items()) {
+        if (!m.isObject() || !m["content"].isArray()) { out.push(m); continue; }
+        Json copy = m;
+        Json blocks = Json::array();
+        for (const Json& b : m["content"].items()) {
+            if (picture(b)) { blocks.push(obj({{"type", "text"}, {"text", kGone}})); continue; }
+            if (b["type"].str() == "tool_result" && b["content"].isArray()) {
+                Json inner = Json::array();
+                for (const Json& part : b["content"].items())
+                    inner.push(picture(part) ? obj({{"type", "text"}, {"text", kGone}}) : part);
+                Json block = b;
+                block.set("content", std::move(inner));
+                blocks.push(std::move(block));
+                continue;
+            }
+            blocks.push(b);
+        }
+        copy.set("content", std::move(blocks));
+        out.push(std::move(copy));
+    }
+    return out;
+}
 
 // ── Answers streamed as they're written ───────────────────────────────────────
 
@@ -463,6 +507,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
     }
     const std::string who = c.speaker;
     setReader(who, isLocalHost(c.url.host));
+    setPictures(seesPictures(c), providerOf(c));
     setUserWords(text);
     // The turn joins the history only if it completes: a failed request leaves
     // the conversation as it was, so it can simply be asked again. Stopped, it

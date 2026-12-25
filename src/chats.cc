@@ -1,5 +1,7 @@
 #include "chats.h"
 
+#include "chat.h"
+
 #include "tools.h"
 
 #include <algorithm>
@@ -50,7 +52,7 @@ Json toJson(const Chat& c) {
     j.set("updated", Json(static_cast<double>(c.updated)));
     j.set("server", c.server);
     j.set("protocol", protocolName(c.protocol));
-    j.set("messages", withoutFileText(c.messages));
+    j.set("messages", withoutFileText(withoutPictures(c.messages)));
     j.set("turns", std::move(turns));
     return j;
 }

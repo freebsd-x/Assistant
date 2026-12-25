@@ -44,6 +44,10 @@ Json openAiRequest(const ServerConfig& c, const char* system, const Json& messag
 Reply readOpenAi(const Json& response);
 // One "tool" message per result.
 std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::vector<ToolOutput>& outputs);
+// The conversation with each window's picture taken out (a word that one was there
+// instead), as chats.json keeps it: a picture stays only in the conversation that's
+// open (the API's history is only ever added to), never on the disk.
+Json withoutPictures(const Json& messages);
 
 // For a model on this PC: the request that has it read the instructions and tools
 // every question starts with, ahead of the first one (a login script sends it).

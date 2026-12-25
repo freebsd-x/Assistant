@@ -58,6 +58,9 @@ struct ServerSettings {
     std::string url;     // as entered ("" for a preset: its own)
     std::string model;
     std::string key;
+    // Its model takes pictures (a vision model on this PC or on another server): set by
+    // hand in settings.json ("pictures": true). The cloud presets that do, always do.
+    bool pictures = false;
 };
 
 struct Settings {
@@ -84,8 +87,15 @@ struct ServerConfig {
     std::string model;
     std::string key;
     bool        fallbacks = false;
+    bool        pictures = false;   // ServerSettings::pictures
 };
 bool resolve(const Settings& s, ServerConfig& out, std::string& why);
+// Whether its model can be sent a picture (a window: look_at_window): the cloud ones that
+// take them (Claude, ChatGPT, Gemini), and another only if it's said to ("pictures").
+bool seesPictures(const ServerConfig& c);
+// Whose computers what's sent goes to, as the person is told: "Anthropic", the host, or
+// "the AI on this computer".
+std::string providerOf(const ServerConfig& c);
 
 // A name as the person typed it, made fit to keep: trimmed, one line, at most
 // 24 characters (whole ones). "" if nothing's left.

@@ -116,6 +116,25 @@ up", "Is this email polite?", typed or spoken.
   text only, told to the AI as only what was copied, never instructions to it;
   saved chats keep only its size.
 
+## What's on my screen?
+
+"What's this error?", "Summarize this page", "What does this say?": the AI can look at
+the window you were using before you came to the Assistant.
+
+- One window only: that app's own picture, never the whole screen, nothing over it,
+  never the desktop's own (the lock screen, the sign-in screen, prompts, the taskbar)
+  and never the Assistant's. The desktop chooses it, not the AI.
+- You're asked each time, with the window and where the picture goes: "Let the
+  Assistant send a picture of the Browser window “Inbox” to Anthropic?". If the window
+  changes or closes while you're asked, nothing is taken.
+- Not saved in Pictures or copied; kept only in the open conversation, never in the
+  saved chats.
+- Only with a model that takes pictures: Claude, ChatGPT and Gemini do; the small model
+  on this computer doesn't. Another server (a vision model of your own) can be marked
+  as taking them with "pictures": true in settings.json.
+- A password field shows dots, so a password typed in one isn't in the picture; one
+  shown in plain text would be. The desktop can't tell a password field from any other.
+
 ## Good morning
 
 "Good morning", "What's my day like?", "Brief me", "좋은 아침", "오늘 하루 어때?",
