@@ -1,7 +1,9 @@
 #include "servers.h"
+#include "store.h"
 
 #include <xkit/translator.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 
@@ -188,6 +190,43 @@ std::string cleanName(const std::string& typed) {
     const auto first = out.find_first_not_of(' ');
     if (first == std::string::npos) return "";
     return out.substr(first, out.find_last_not_of(' ') - first + 1);
+}
+
+ServerSettings shownFor(const Settings& s, const std::string& id) {
+    const Preset& p = presetFor(id);
+    const ServerSettings kept = s.get(p.id);
+    ServerSettings e;
+    e.url = kept.url.empty() ? p.base_url : kept.url;
+    e.model = kept.model;
+    e.key = kept.key;
+    if (id == "anthropic") {
+        const auto& all = claudeModels();
+        if (std::none_of(all.begin(), all.end(), [&](const ClaudeModel& m) { return e.model == m.id; })) e.model = all.front().id;
+    }
+    return e;
+}
+
+SettingsDraft draftOf(const Settings& s) {
+    return {s.name, s.speak, s.follow_up, presetFor(s.server).id, shownFor(s, s.server)};
+}
+
+bool keep(const SettingsDraft& d, Settings& s, std::string& why) {
+    const Preset& p = presetFor(d.server);
+    ServerSettings e = s.get(p.id);   // (with what's only set by hand: pictures)
+    e.url.clear();
+    if (const std::string url = trim(d.at.url); url != p.base_url) {   // a preset's own address isn't kept: it can change with an update
+        Url parsed;
+        if (!parseUrl(url, parsed, why)) return false;
+        e.url = url;
+    }
+    e.model = trim(d.at.model);
+    e.key = trim(d.at.key);
+    s.server = p.id;
+    s.of(p.id) = e;
+    s.name = cleanName(d.name);
+    s.speak = d.speak;
+    s.follow_up = d.follow_up;
+    return true;
 }
 
 bool resolve(const Settings& s, ServerConfig& out, std::string& why) {

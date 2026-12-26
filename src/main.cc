@@ -10,6 +10,7 @@
 #include "http.h"
 #include "memory.h"
 #include "servers.h"
+#include "settings_panel.h"
 #include "speech.h"
 #include "store.h"
 #include "tools.h"
@@ -617,156 +618,25 @@ int main(int argc, char* argv[]) {
     // ── Settings panel (hidden until asked for) ───────────────────────────────
     auto settings_shown = std::make_shared<bool>(false);
     auto rebuild = std::make_shared<std::function<void()>>();
-    auto editing = std::make_shared<std::string>(settings.server);   // the server shown in the panel
 
-    auto url_input = std::make_shared<TextInputWidget>("");
-    field(*url_input);
-    url_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
-    url_input->setFlexGrow(1.0f);
-    auto model_input = std::make_shared<TextInputWidget>("");
-    field(*model_input);
-    model_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
-    model_input->setFlexGrow(1.0f);
-    auto key_input = std::make_shared<TextInputWidget>("");
-    field(*key_input);
-    key_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)
-    key_input->setPasswordMode(true);
-    key_input->setFlexGrow(1.0f);
-    auto name_input = std::make_shared<TextInputWidget>("");
-    field(*name_input);
-    name_input->setBackgroundColor(ThemeRole::Background);   // (on the panel: the window's colour, or it can't be seen)   // what you call it (for every server)
-    name_input->setPlaceholder(tr("Assistant (or the server's own name)"));
-    name_input->setFlexGrow(1.0f);
-    static const char* const kSpeakIds[] = {"off", "voice", "always"};
-    auto speak_pick = std::make_shared<DropdownWidget>(
-        std::vector<std::string>{tr("Off"), tr("When I ask by voice"), tr("Always")}, 0);
-    speak_pick->setFlexGrow(1.0f);
-    // After a spoken answer to a spoken question: listen for more (hands-free), or not.
-    static auto follow_pick = std::make_shared<DropdownWidget>(
-        std::vector<std::string>{tr("Listen for more after answering aloud"), tr("Off")}, 0);
-    follow_pick->setFlexGrow(1.0f);
-    std::vector<std::string> claude_labels;
-    for (const ClaudeModel& m : claudeModels()) claude_labels.emplace_back(tr(m.label));
-    auto claude_pick = std::make_shared<DropdownWidget>(std::move(claude_labels), 0);
-    claude_pick->setFlexGrow(1.0f);
-
-    // Fill the fields with what's kept for `id`.
-    auto load_fields = [url_input, model_input, key_input, claude_pick](const std::string& id) {
-        const Preset& p = presetFor(id);
-        const ServerSettings e = settings.get(id);
-        url_input->setText(e.url.empty() ? p.base_url : e.url);
-        url_input->setPlaceholder(p.base_url[0] ? std::string(p.base_url) : tr("https://… or http://localhost:port/v1"));
-        model_input->setText(e.model);
-        model_input->setPlaceholder(tr(p.model_hint));
-        key_input->setText(e.key);
-        key_input->setPlaceholder(tr(p.key_hint));
-        int sel = 0;
-        for (size_t i = 0; i < claudeModels().size(); ++i)
-            if (e.model == claudeModels()[i].id) sel = static_cast<int>(i);
-        claude_pick->setSelected(sel);
-    };
-
-    std::vector<std::string> server_labels;
-    int server_index = 0;
-    for (size_t i = 0; i < presets().size(); ++i) {
-        server_labels.emplace_back(tr(presets()[i].label));
-        if (settings.server == presets()[i].id) server_index = static_cast<int>(i);
-    }
-    auto server_pick = std::make_shared<DropdownWidget>(std::move(server_labels), server_index,
-        [editing, load_fields, rebuild](int i) {
-            if (i < 0 || static_cast<size_t>(i) >= presets().size()) return;
-            *editing = presets()[static_cast<size_t>(i)].id;
-            load_fields(*editing);
-            (*rebuild)();   // Claude's model list, or a name field
-        });
-    server_pick->setFlexGrow(1.0f);
-
-    auto save_settings = [editing, url_input, model_input, key_input, name_input, claude_pick, speak_pick, status,
-                          settings_shown, rebuild, apply_settings] {
-        if (convo.busy()) { status->setText(tr("Wait for the answer (or press Stop) before changing the server.")); return; }
-        const Preset& p = presetFor(*editing);
-        ServerSettings e;
-        const std::string url = trim(url_input->text());
-        if (url != p.base_url) {   // a preset's own address isn't kept: it can change with an update
-            Url parsed;
+    auto settings_panel = std::make_shared<SettingsPanel>(settings, SettingsPanel::Colours{kPanel, kAccent, kDim, kWhite},
+        [status, settings_shown, rebuild, apply_settings](const SettingsDraft& d) {
+            if (convo.busy()) { status->setText(tr("Wait for the answer (or press Stop) before changing the server.")); return; }
             std::string why;
-            if (!parseUrl(url, parsed, why)) { status->setText(why); return; }
-            e.url = url;
-        }
-        e.key = trim(key_input->text());
-        if (*editing == "anthropic") {
-            const int i = claude_pick->selected();
-            e.model = claudeModels()[static_cast<size_t>(i >= 0 && static_cast<size_t>(i) < claudeModels().size() ? i : 0)].id;
-        } else {
-            e.model = trim(model_input->text());
-        }
-        settings.server = p.id;
-        settings.of(p.id) = e;
-        settings.name = cleanName(name_input->text());
-        const int sp = speak_pick->selected();
-        settings.speak = kSpeakIds[sp >= 0 && sp < 3 ? sp : 0];
-        settings.follow_up = follow_pick->selected() != 1;
-        if (!settings.follow_up) cancelFollowUp();
-        if (settings.speak == "off") g_speaker.stop();
-        const bool saved = saveSettings(settings);
-        if (apply_settings(true)) {
+            if (!keep(d, settings, why)) { status->setText(why); return; }
+            if (!settings.follow_up) cancelFollowUp();
+            if (settings.speak == "off") g_speaker.stop();
+            const bool saved = saveSettings(settings);
+            if (apply_settings(true)) {
+                *settings_shown = false;
+                (*rebuild)();
+            }
+            if (!saved) status->setText(tr("Settings work for now, but couldn't be saved."));
+        },
+        [settings_shown, rebuild] {
             *settings_shown = false;
             (*rebuild)();
-        }
-        if (!saved) status->setText(tr("Settings work for now, but couldn't be saved."));
-    };
-
-    auto label = [kDim](const std::string& text) {
-        auto t = std::make_shared<TextWidget>(text, 12.0f);
-        t->setColor(kDim);
-        return std::make_shared<ContainerWidget>(70.0f, 24.0f, t);   // the fields line up
-    };
-    auto row = [](std::shared_ptr<Widget> a, std::shared_ptr<Widget> b) {
-        auto r = std::make_shared<FlexRow>();
-        r->setGap(8.0f);
-        r->setCrossAxisAlignment(CrossAxisAlignment::Center);
-        r->addChild(std::move(a));
-        r->addChild(std::move(b));
-        return r;
-    };
-    auto settings_panel = std::make_shared<FlexColumn>();
-    settings_panel->setGap(8.0f);
-    settings_panel->setPadding(12.0f);
-    settings_panel->setBackgroundColor(kPanel);
-    auto note = std::make_shared<TextWidget>(
-        tr("The first time the Assistant connects to a server, the desktop asks you to allow it."), 11.0f);
-    note->setColor(kDim);
-    auto save_btn = std::make_shared<ButtonWidget>(tr("Save"), save_settings);
-    save_btn->setPadding(6.0f);
-    save_btn->setBackgroundColor(kAccent);
-    save_btn->setColor(kWhite);
-    auto cancel_btn = std::make_shared<ButtonWidget>(tr("Cancel"), [settings_shown, rebuild] {
-        *settings_shown = false;
-        (*rebuild)();
-    });
-    cancel_btn->setPadding(6.0f);
-    auto buttons = std::make_shared<FlexRow>();
-    buttons->setGap(8.0f);
-    auto grow = std::make_shared<Spacer>(1, 1);
-    grow->setFlexGrow(1.0f);
-    buttons->addChild(note);
-    buttons->addChild(grow);
-    buttons->addChild(cancel_btn);
-    buttons->addChild(save_btn);
-
-    auto build_panel = [settings_panel, editing, server_pick, url_input, model_input, key_input, name_input, claude_pick,
-                        speak_pick, buttons, label, row] {
-        settings_panel->clearChildren();
-        settings_panel->addChild(row(label(tr("Name")), name_input));
-        settings_panel->addChild(row(label(tr("Read aloud")), speak_pick));
-        settings_panel->addChild(row(label(tr("Follow-ups")), follow_pick));
-        settings_panel->addChild(row(label(tr("Server")), server_pick));
-        settings_panel->addChild(row(label(tr("Address")), url_input));
-        settings_panel->addChild(row(label(tr("Model")), *editing == "anthropic" ? std::static_pointer_cast<Widget>(claude_pick)
-                                                                               : std::static_pointer_cast<Widget>(model_input)));
-        settings_panel->addChild(row(label(tr("Key")), key_input));
-        settings_panel->addChild(buttons);
-    };
+        });
 
     // ── Header ────────────────────────────────────────────────────────────────
     auto title = std::make_shared<TextWidget>(settings.name.empty() ? tr("Assistant") : settings.name, 16.0f);
@@ -929,18 +799,11 @@ int main(int argc, char* argv[]) {
         (*rebuild)();
     });
     chats_btn->setPadding(6.0f);
-    auto settings_btn = std::make_shared<ButtonWidget>(tr("Settings"), [settings_shown, chats_shown, rebuild, editing, server_pick,
-                                                                    load_fields, name_input, speak_pick] {
+    auto settings_btn = std::make_shared<ButtonWidget>(tr("Settings"), [settings_shown, chats_shown, rebuild, settings_panel] {
         *settings_shown = !*settings_shown;
-        if (*settings_shown) *chats_shown = false;
-        if (*settings_shown) {   // start from what's in use
-            *editing = settings.server;
-            for (size_t i = 0; i < presets().size(); ++i)
-                if (settings.server == presets()[i].id) server_pick->setSelected(static_cast<int>(i));
-            load_fields(*editing);
-            name_input->setText(settings.name);
-            speak_pick->setSelected(settings.speak == "always" ? 2 : settings.speak == "voice" ? 1 : 0);
-            follow_pick->setSelected(settings.follow_up ? 0 : 1);
+        if (*settings_shown) {
+            *chats_shown = false;
+            settings_panel->open();
         }
         (*rebuild)();
     });
@@ -1012,14 +875,11 @@ int main(int argc, char* argv[]) {
 
     auto root_col = std::make_shared<FlexColumn>();
     root_col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // the header's band spans the window
-    *rebuild = [root_col, header, settings_panel, settings_shown, build_panel, transcript_scroll, status_row, ask_row,
+    *rebuild = [root_col, header, settings_panel, settings_shown, transcript_scroll, status_row, ask_row,
                 added_row, input_row, chats_shown, chats_scroll] {
         root_col->clearChildren();
         root_col->addChild(header);
-        if (*settings_shown) {
-            build_panel();
-            root_col->addChild(settings_panel);
-        }
+        if (*settings_shown) root_col->addChild(settings_panel);
         root_col->addChild(*chats_shown ? std::static_pointer_cast<Widget>(chats_scroll)
                                         : std::static_pointer_cast<Widget>(transcript_scroll));
         root_col->addChild(status_row);
@@ -1027,10 +887,7 @@ int main(int argc, char* argv[]) {
         root_col->addChild(added_row);
         root_col->addChild(input_row);
     };
-    if (!apply_settings(false)) {   // nothing usable yet: open Settings
-        *settings_shown = true;
-        load_fields(*editing);
-    }
+    if (!apply_settings(false)) *settings_shown = true;   // nothing usable yet: open Settings
     (*rebuild)();
 
     auto root = std::make_shared<ContainerWidget>(root_col);

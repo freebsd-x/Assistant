@@ -84,6 +84,48 @@ static void settings() {
     CHECK(Settings::fromJson(parsed(R"({"servers":{"gone":{"key":"k"}}})")).get("gone").key.empty());
 }
 
+// Settings changed in the panel: what it shows, and what Save keeps.
+static void drafts() {
+    Settings s;
+    std::string why;
+    SettingsDraft d = draftOf(s);
+    CHECK(d.server == "anthropic" && d.at.url == "https://api.anthropic.com/v1" && d.at.model == kDefaultClaudeModel && d.at.key.empty());
+    CHECK(d.speak == "off" && d.follow_up && d.name.empty());
+    // Kept as typed, tidied; a preset's own address isn't.
+    d.name = "  Jarvis ";
+    d.speak = "voice";
+    d.follow_up = false;
+    d.at.key = " sk-ant-made-up ";
+    d.at.model = "claude-opus-5-5";
+    CHECK(keep(d, s, why) && s.name == "Jarvis" && s.speak == "voice" && !s.follow_up);
+    CHECK(s.get("anthropic").url.empty() && s.get("anthropic").key == "sk-ant-made-up" && s.get("anthropic").model == "claude-opus-5-5");
+    // Shown again as it was kept; a model that's gone is the default.
+    CHECK(draftOf(s).at.model == "claude-opus-5-5" && draftOf(s).name == "Jarvis" && draftOf(s).speak == "voice" && !draftOf(s).follow_up);
+    s.of("anthropic").model = "claude-gone";
+    CHECK(shownFor(s, "anthropic").model == kDefaultClaudeModel);
+    // Another server: its own, and the first one's stay kept.
+    d = draftOf(s);
+    d.server = "custom-openai";
+    d.at = shownFor(s, d.server);
+    CHECK(d.at.url.empty() && d.at.model.empty() && d.at.key.empty());
+    d.at.url = "nonsense";
+    const std::string before = s.toJson().dump();
+    CHECK(!keep(d, s, why) && !why.empty() && s.toJson().dump() == before);   // (refused: nothing changed)
+    d.at.url = "http://localhost:9000/v1 ";
+    d.at.model = " m ";
+    CHECK(keep(d, s, why) && s.server == "custom-openai" && s.get("custom-openai").url == "http://localhost:9000/v1" && s.get("custom-openai").model == "m");
+    CHECK(s.get("anthropic").key == "sk-ant-made-up");
+    // What's set by hand in settings.json stays, for that server alone; an address emptied goes.
+    s.of("ollama").pictures = true;
+    s.of("ollama").url = "http://localhost:9999/v1";
+    d.server = "ollama";
+    d.at = shownFor(s, d.server);
+    d.at.url = presetFor("ollama").base_url;
+    d.at.model = "llava";
+    CHECK(keep(d, s, why) && s.get("ollama").pictures && s.get("ollama").model == "llava" && s.get("ollama").url.empty());
+    CHECK(!s.get("custom-openai").pictures && Settings::fromJson(s.toJson()).get("ollama").pictures);
+}
+
 static void names() {
     // What the person calls it: tidied to one short line.
     CHECK(cleanName("  Jarvis  ") == "Jarvis");
@@ -571,6 +613,7 @@ static void errors() {
 int main() {
     addresses();
     settings();
+    drafts();
     names();
     dates();
     anthropic();

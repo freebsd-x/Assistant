@@ -77,6 +77,20 @@ struct Settings {
     static Settings fromJson(const Json& j);
 };
 
+// The settings as they're being changed: nothing is in use until it's kept.
+struct SettingsDraft {
+    std::string name;
+    std::string speak = "off";
+    bool follow_up = true;
+    std::string server;      // the one shown
+    ServerSettings at;       // its address, model and key, as shown
+};
+// What's kept for a server as it's shown: a preset's own address, one of Claude's models.
+ServerSettings shownFor(const Settings& s, const std::string& id);
+SettingsDraft draftOf(const Settings& s);
+// Into the settings; false (and why), with them as they were, if its address isn't one.
+bool keep(const SettingsDraft& d, Settings& s, std::string& why);
+
 // Everything the conversation needs to talk to the chosen server, or why it can't.
 struct ServerConfig {
     std::string id;
