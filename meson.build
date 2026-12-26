@@ -17,7 +17,7 @@ endif
 
 executable('assistant', assistant_srcs,
   cpp_args     : assistant_args,
-  dependencies : [dependency('freebsdx-ui', include_type : 'system'),
+  dependencies : [dependency('fbx-ui', include_type : 'system'),
                   dependency('libcurl'), dependency('threads'), whisper_dep])
 
 test_json = executable('json_test', 'tests/json_test.cc')
@@ -25,13 +25,13 @@ test('endpoint', executable('endpoint_test', 'tests/endpoint_test.cc'))
 test('json', test_json)
 test('chat', executable('chat_test', 'tests/chat_test.cc', 'src/chat.cc', 'src/chats.cc', 'src/http.cc', 'src/memory.cc', 'src/quick.cc', 'src/servers.cc',
                         'src/store.cc', 'src/tools.cc',
-  dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
+  dependencies : [dependency('fbx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
 test('quick', executable('quick_test', 'tests/quick_test.cc', 'src/chat.cc', 'src/chats.cc', 'src/http.cc', 'src/memory.cc', 'src/quick.cc', 'src/servers.cc',
                          'src/store.cc', 'src/tools.cc',
-  dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
+  dependencies : [dependency('fbx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
 test('memory', executable('memory_test', 'tests/memory_test.cc', 'src/memory.cc', 'src/store.cc'))
 test('speech', executable('speech_test', 'tests/speech_test.cc', 'src/speech.cc', 'src/http.cc', 'src/servers.cc',
-  dependencies : [dependency('freebsdx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
+  dependencies : [dependency('fbx-ui', include_type : 'system'), dependency('libcurl'), dependency('threads')]))
 
 # Needs a speech model and a recording, so it isn't run by `meson test`:
 #   build/voice_test ~/.local/share/freebsdx/com.freebsdx.assistant/assistant speech.wav "words you said"
