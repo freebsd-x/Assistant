@@ -17,7 +17,6 @@
 #ifdef ASSISTANT_VOICE
 #include "quick.h"
 #include "voice.h"
-#include "shared/aside.h"
 #endif
 
 #include <xkit/application.h>
@@ -26,6 +25,7 @@
 #include <xkit/translator.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
+#include <shared/aside.h>
 #include <shared/protocol.h>
 
 #include <algorithm>
