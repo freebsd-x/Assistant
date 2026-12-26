@@ -31,6 +31,7 @@ struct Reply {
     std::vector<ToolCall> calls;
     bool        cut_off = false;       // ran out of room
     bool        refused = false;
+    bool        mismatched = false;    // a tool's input didn't fit its form (Claude 5.6): not used, asked again
     Json        message;               // to append to the history, as the server gave it
     std::string error;                 // the answer couldn't be read
 };

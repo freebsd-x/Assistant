@@ -111,6 +111,7 @@ Reply readAnthropic(const Json& resp) {
     const std::string stop = resp["stop_reason"].str();
     r.refused = stop == "refusal";
     r.cut_off = stop == "max_tokens";
+    r.mismatched = stop == "schema_enforcement_failed";
     // The content goes back unchanged (thinking blocks included): the API
     // checks that history is only ever appended to. Except where a fallback model
     // took over partway (a streamed answer keeps what came before; a `fallback`
@@ -125,6 +126,7 @@ Reply readAnthropic(const Json& resp) {
         const Json& block = blocks[i];
         const std::string type = block["type"].str();
         if (i < boundary && type != "text" && type != "fallback") continue;
+        if (type == "tool_use" && stop != "tool_use") continue;   // (cut off partway: never run, so never answered)
         content.push(block);
         if (type == "text") r.text += block["text"].str();
         else if (type == "tool_use" && stop == "tool_use")
@@ -595,6 +597,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         status(fbx::xkit::tr("Stopped."));
     };
 
+    int again = 0;   // answers that didn't fit, asked for once more
     for (int round = 0; round < kMaxToolRounds; ++round) {
         if (cancelled_) { stopped(); return; }
         partial.clear();
@@ -638,7 +641,12 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         Reply reply = c.protocol == Protocol::Anthropic ? readAnthropic(resp) : readOpenAi(resp);
         if (!reply.error.empty()) { status(shownWho(who) + ": " + reply.error + "."); return; }
         if (reply.refused) { status(fbx::xkit::trf("{0} declined to answer that.", {shownWho(who)})); return; }
-        messages.push(reply.message);
+        if (reply.mismatched) {   // (thrown away; what's on screen can't be, so then it's theirs to ask again)
+            if (!shown && again++ < 2) { --round; continue; }
+            status(fbx::xkit::trf("{0}'s answer didn't come out right. Ask again.", {shownWho(who)}));
+            return;
+        }
+        if (!reply.message["content"].isArray() || reply.message["content"].size() > 0) messages.push(reply.message);
         if (!reply.text.empty() && !shown)
             fbx::xkit::XApplication::post([f = cb.say, who, t = reply.text] { f(who, t); });
         if (reply.cut_off) status(fbx::xkit::tr("(The answer was cut off: it ran too long.)"));

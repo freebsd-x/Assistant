@@ -62,7 +62,11 @@ static void settings() {
     std::string why;
     CHECK(resolve(s, c, why) && c.model == "claude-haiku-5-5" && !c.fallbacks && c.url.host == "api.anthropic.com");
     s.of("anthropic").model = "claude-opus-5-5";
-    CHECK(resolve(s, c, why) && c.model == "claude-opus-5-5" && c.fallbacks);
+    CHECK(resolve(s, c, why) && c.model == "claude-opus-5-5" && c.fallbacks);   // (chosen before 5.6 came: still theirs)
+    for (const char* now : {"claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"}) {
+        s.of("anthropic").model = now;
+        CHECK(resolve(s, c, why) && c.model == now && c.fallbacks);
+    }
 
     // A key is needed for a cloud service, not for a local one; a model always.
     s.server = "openai";
@@ -201,6 +205,13 @@ static void anthropic() {
     CHECK(readAnthropic(parsed(R"({"stop_reason":"refusal","content":[]})")).refused);
     CHECK(readAnthropic(parsed(R"({"stop_reason":"max_tokens","content":[{"type":"text","text":"x"}]})")).cut_off);
     CHECK(!readAnthropic(parsed(R"({"type":"error"})")).error.empty());
+    // A tool's input that didn't fit its form, or was cut off partway: never run, nor kept unanswered.
+    r = readAnthropic(parsed(R"({"stop_reason":"schema_enforcement_failed","content":[
+        {"type":"tool_use","id":"toolu_1","name":"set_volume","input":{"level":"loud"}}]})"));
+    CHECK(r.mismatched && r.calls.empty() && r.message["content"].size() == 0);
+    r = readAnthropic(parsed(R"({"stop_reason":"max_tokens","content":[{"type":"text","text":"I'll"},
+        {"type":"tool_use","id":"toolu_1","name":"set_volume","input":{}}]})"));
+    CHECK(r.cut_off && !r.mismatched && r.calls.empty() && r.message["content"].size() == 1);
 }
 
 static void openai() {

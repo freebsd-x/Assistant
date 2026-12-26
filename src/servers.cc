@@ -40,9 +40,11 @@ const std::vector<ClaudeModel>& claudeModels() {
     // Prices per million tokens (input / output), as of December 2026.
     static const std::vector<ClaudeModel> m = {
         {"claude-haiku-5-5", "Haiku 5.5 — fastest, cheapest, the default ($0.10 / $0.50)", false},
-        {"claude-sonnet-5-5", "Sonnet 5.5 — balanced ($2 / $10)", true},
-        {"claude-opus-5-5", "Opus 5.5 — smart ($4 / $20)", true},
+        {"claude-sonnet-5-6", "Sonnet 5.6 — balanced ($2 / $10)", true},
+        {"claude-opus-5-6", "Opus 5.6 — smart ($4 / $20)", true},
         {"claude-fable-5-2", "Fable 5.2 — most capable ($8 / $40)", true},
+        {"claude-sonnet-5-5", "Sonnet 5.5 — the one before ($2 / $10)", true},
+        {"claude-opus-5-5", "Opus 5.5 — the one before ($4 / $20)", true},
     };
     return m;
 }
