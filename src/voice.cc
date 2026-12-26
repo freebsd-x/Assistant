@@ -1,5 +1,6 @@
 #include "voice.h"
 #include "endpoint.h"
+#include "shared/aside.h"
 
 #include <whisper.h>
 
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -248,7 +250,15 @@ bool Voice::start(int mic, int rate, int channels, std::function<void()> stopped
     s.nobody_spoke = false;
     s.cut_off = false;
     s.recording = true;
-    s.recorder = std::thread(recordLoop, std::move(stopped));
+    try {
+        s.recorder = std::thread(recordLoop, std::move(stopped));
+    } catch (const std::system_error& e) {   // (memory short: no thread to be had. Later would miss what's said)
+        std::cerr << "[Assistant] voice: couldn't start recording: " << e.what() << "\n";
+        s.recording = false;
+        s.mic = -1;
+        ::close(mic);
+        return false;
+    }
     return true;
 }
 
@@ -283,7 +293,7 @@ void Voice::transcribe(std::vector<float> pcm, std::function<void(std::string, s
         std::lock_guard l(state().m);
         language = state().language;
     }
-    std::thread([pcm = std::move(pcm), done = std::move(done), language = std::move(language)] {
+    fbx::aside([pcm = std::move(pcm), done = std::move(done), language = std::move(language)] {
         if (pcm.size() < Voice::kSampleRate / 2) { done({}, "That was too short to hear."); return; }
         double sum = 0;
         for (float v : pcm) sum += static_cast<double>(v) * v;
@@ -319,7 +329,7 @@ void Voice::transcribe(std::vector<float> pcm, std::function<void(std::string, s
         while (!text.empty() && (text.back() == ' ' || text.back() == '\n')) text.pop_back();
         if (text.empty()) { done({}, "Didn't catch that; try again."); return; }
         done(std::move(text), {});
-    }).detach();
+    });
 }
 
 }  // namespace assistant

@@ -6,6 +6,7 @@
 #include "memory.h"
 #include "quick.h"
 #include "store.h"
+#include "shared/aside.h"
 
 #include <xkit/application.h>
 #include <xkit/translator.h>
@@ -485,11 +486,11 @@ bool Conversation::restore(Json messages) {
 void Conversation::ask(const std::string& text, Callbacks cb, const std::string& file) {
     if (busy_.exchange(true)) return;
     cancelled_ = false;
-    std::thread([this, text, file, cb = std::move(cb)] {
+    fbx::aside([this, text, file, cb = std::move(cb)] {   // (late if there's no thread just now, so busy_ always ends)
         runTurn(text, file, cb);
         busy_ = false;
         fbx::xkit::XApplication::post(cb.finished);
-    }).detach();
+    });
 }
 
 void Conversation::runTurn(const std::string& text, const std::string& file, const Callbacks& cb) {

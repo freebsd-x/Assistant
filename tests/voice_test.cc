@@ -7,12 +7,15 @@
 // says so when the socket is closed early (the headset went).
 #include "../src/voice.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/capsicum.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -28,6 +31,14 @@
 #include <vector>
 
 using assistant::Voice;
+
+// What std::thread starts one with: refused while `no_threads`, as the system does with its
+// memory short.
+static std::atomic<bool> no_threads{false};
+extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*run)(void*), void* arg) {
+    static const auto real = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
+    return no_threads ? EAGAIN : real(t, a, run, arg);
+}
 
 struct Result { std::string text, error; };
 
@@ -160,6 +171,19 @@ int main(int argc, char** argv) {
     (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
     if (v.start(sv[0], 16000, 3, nullptr) || ::fcntl(sv[0], F_GETFD) != -1) { std::fprintf(stderr, "FAIL: 3 channels taken, or left open\n"); ++failed; }
     ::close(sv[1]);
+
+    // No thread to be had (memory short): it says it couldn't start, and the microphone is
+    // closed; and it records again once there is one.
+    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    no_threads = true;
+    const bool started = v.start(sv[0], 16000, 1, nullptr);
+    no_threads = false;
+    if (started || v.recording() || ::fcntl(sv[0], F_GETFD) != -1) { std::fprintf(stderr, "FAIL: without a thread: started, or the microphone left open\n"); ++failed; }
+    ::close(sv[1]);
+    if (Result again = record(v, stereo, 2, false, by_itself); lower(again.text).find(lower(argv[3])) == std::string::npos) {
+        std::fprintf(stderr, "FAIL: after that, it heard \"%s\" / \"%s\"\n", again.text.c_str(), again.error.c_str());
+        ++failed;
+    }
 
     std::printf(failed ? "voice: %d failed\n" : "voice: all passed\n", failed);
     return failed ? 1 : 0;

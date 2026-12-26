@@ -2,6 +2,7 @@
 
 #include "http.h"
 #include "json.h"
+#include "shared/aside.h"
 
 #include <xkit/translator.h>
 
@@ -297,8 +298,8 @@ void Speaker::start(const Url& server, Problem problem, Done done) {
     stream_ = SpeechStream();
     const uint64_t turn = ++*turn_;
     speaking_->store(true);
-    std::thread([server, u, problem = std::move(problem), done = std::move(done), play = play_,
-                 speaking = speaking_, turns = turn_, turn] {
+    fbx::aside([server, u, problem = std::move(problem), done = std::move(done), play = play_,
+                speaking = speaking_, turns = turn_, turn] {
         using Clock = std::chrono::steady_clock;
         constexpr size_t kPart = 240;
         auto ends = Clock::now();   // when what's playing ends
@@ -342,7 +343,7 @@ void Speaker::start(const Url& server, Problem problem, Done done) {
         waitUntil(ends);
         if (turns->load() == turn) speaking->store(false);
         if (done) done();
-    }).detach();
+    });
 }
 
 bool Speaker::started() const {

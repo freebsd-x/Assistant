@@ -17,6 +17,7 @@
 #ifdef ASSISTANT_VOICE
 #include "quick.h"
 #include "voice.h"
+#include "shared/aside.h"
 #endif
 
 #include <xkit/application.h>
@@ -223,6 +224,7 @@ int main(int argc, char* argv[]) {
     // before the sandbox starts in XApplication::Run.
     prepareHttp();
     openStore();
+    fbx::theAside().ready();   // (its spare thread, while there's room for one)
 #ifdef ASSISTANT_VOICE
     static Voice voice;
     voice.prepare(storeDir());
@@ -587,13 +589,13 @@ int main(int argc, char* argv[]) {
     g_listen_more = [] {
         const uint64_t turn = ++g_follow_turn;
         if (g_player) (void)g_player->play(listenCue());
-        std::thread([turn] {
+        fbx::aside([turn] {
             std::this_thread::sleep_for(std::chrono::milliseconds(kFollowUpPause));
             XApplication::post([turn] {
                 if (turn != g_follow_turn || convo.busy() || g_speaker.speaking() || voice.recording()) return;
                 g_listen(true);
             });
-        }).detach();
+        });
     };
 #else
     // Built without voice: Super+H still opens it, and it says why it can't listen.

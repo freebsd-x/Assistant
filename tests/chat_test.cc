@@ -5,12 +5,19 @@
 #include "../src/http.h"
 #include "../src/servers.h"
 #include "../src/tools.h"
+#include "shared/aside.h"
 
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <cstdlib>
 #include <string>
+#include <thread>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -610,6 +617,34 @@ static void errors() {
     CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp had a problem (503). Try again.");
 }
 
+// A question asked while the system has no thread to give (its memory short): it waits for one,
+// and the conversation isn't left busy.
+static std::atomic<bool> g_no_threads{false};
+extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*run)(void*), void* arg) {
+    static const auto real = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
+    return g_no_threads ? EAGAIN : real(t, a, run, arg);
+}
+static void withoutThreads() {
+    using namespace std::chrono_literals;
+    fbx::theAside().ready();
+    static Conversation convo;
+    ServerConfig c;
+    c.id = "custom-openai";
+    c.protocol = Protocol::OpenAi;
+    c.model = "none";
+    std::string why;
+    CHECK(parseUrl("http://127.0.0.1:65535/v1", c.url, why));
+    convo.configure(c);
+    g_no_threads = true;
+    convo.ask("Tell me something long", {});
+    std::this_thread::sleep_for(250ms);
+    CHECK(convo.busy());
+    g_no_threads = false;
+    convo.cancel();   // (begun late, it sees this and ends: there's no window here to do its asking)
+    for (int i = 0; i < 100 && convo.busy(); ++i) std::this_thread::sleep_for(50ms);
+    CHECK(!convo.busy());
+}
+
 int main() {
     addresses();
     settings();
@@ -624,6 +659,7 @@ int main() {
     files();
     copied();
     errors();
+    withoutThreads();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;
