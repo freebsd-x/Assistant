@@ -39,6 +39,7 @@
 #include <ctime>
 #include <functional>
 #include <thread>
+#include <utility>
 #include <memory>
 #include <string>
 
@@ -281,8 +282,17 @@ int main(int argc, char* argv[]) {
         for (const Turn& t : current.turns) all += (all.empty() ? "" : "\n\n") + line_of(t);
         transcript->setText(all);
     };
+    // Another chat on screen: the last answer isn't read on, nor more listened for.
+    static const std::string reading = tr("Reading the answer aloud… (Stop or Esc stops it)");
+    auto status = std::make_shared<TextWidget>("", 12.0f);
+    auto leave_chat = [status] {
+        cancelFollowUp();
+        g_speaker.stop();
+        if (status->text() == reading) status->setText("");
+    };
     // A new chat (the one before stays in the list).
-    auto clear_transcript = [transcript] {
+    auto clear_transcript = [transcript, leave_chat] {
+        leave_chat();
         current = Chat{};
         transcript->setText("");
     };
@@ -299,14 +309,16 @@ int main(int argc, char* argv[]) {
         current.server = c.id;
         current.protocol = c.protocol;
         current.messages = convo.history();
+        current.mark = convo.mark();
         chats.put(current);
         return save_chats();
     };
     auto transcript_scroll = std::make_shared<ScrollViewWidget>(transcript);
     transcript_scroll->setFlexGrow(1.0f);
 
-    auto status = std::make_shared<TextWidget>("", 12.0f);
     status->setColor(kDim);
+    status->setWrap(true);   // (a server's own words can be long)
+    status->setFlexGrow(1.0f);
     auto server_lbl = std::make_shared<TextWidget>("", 12.0f);
     server_lbl->setColor(kDim);
 
@@ -361,6 +373,7 @@ int main(int argc, char* argv[]) {
     auto added = std::make_shared<std::optional<FileText>>();
     auto added_label = std::make_shared<TextWidget>("", 13.0f);
     added_label->setFlexGrow(1.0f);
+    added_label->setWrap(true);
     auto added_row = std::make_shared<FlexRow>();
     auto remove_btn = std::make_shared<ButtonWidget>(tr("Remove"), [added, added_row] {
         added->reset();
@@ -416,8 +429,8 @@ int main(int argc, char* argv[]) {
     // While an answer is being written, Stop is where Send was (and Esc does it too).
     auto stop_btn = std::make_shared<ButtonWidget>(tr("Stop"), [] {
         cancelFollowUp();
+        convo.cancel();     // (first: a question about to be asked sees it)
         answerAsk(false);
-        convo.cancel();
         g_speaker.stop();
     });
     stop_btn->setPadding(8.0f);
@@ -425,8 +438,7 @@ int main(int argc, char* argv[]) {
     stop_btn->setAccessibilityLabel(tr("Stop the answer"));
 
     // Reading aloud, as the answer is written; Stop (and Esc) stay until it's done.
-    const std::string reading = tr("Reading the answer aloud… (Stop or Esc stops it)");
-    auto speak_start = [status, stop_btn, reading](std::shared_ptr<std::string> problem) {
+    auto speak_start = [status, stop_btn](std::shared_ptr<std::string> problem) {
         Url where;
         std::string why;
         if (!parseUrl(settings.voice_server.empty() ? defaultVoiceServer() : settings.voice_server, where, why)) {
@@ -437,8 +449,8 @@ int main(int argc, char* argv[]) {
             [status, problem](const std::string& what) {
                 XApplication::post([status, problem, what] { *problem = what; status->setText(what); });
             },
-            [status, stop_btn, reading, problem] {
-                XApplication::post([status, stop_btn, reading, problem] {
+            [status, stop_btn, problem] {
+                XApplication::post([status, stop_btn, problem] {
                     if (g_speaker.speaking()) return;   // (saying the next answer already)
                     if (status->text() == reading) status->setText("");
                     if (!convo.busy()) stop_btn->setVisibility(false);
@@ -451,14 +463,20 @@ int main(int argc, char* argv[]) {
         return true;
     };
 
-    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, speak_start, reading, added,
-                 added_row] {
+    // What's on screen besides the chat, and putting it there (*rebuild, below).
+    auto settings_shown = std::make_shared<bool>(false);
+    auto chats_shown = std::make_shared<bool>(false);
+    auto rebuild = std::make_shared<std::function<void()>>();
+
+    auto send = [input, append, more_text, keep_chat, status, send_btn, stop_btn, speak_start, added,
+                 added_row, chats_shown, rebuild] {
         std::string text = trim(input->text());
         const bool by_voice = std::exchange(g_by_voice, false);
         if ((text.empty() && !added->has_value()) || convo.busy()) return;
         if (!convo.configured()) { status->setText(tr("Choose an AI server first: press Settings.")); return; }
         if (text.empty()) text = "Sum up this file.";
         g_speaker.stop();   // a new question: the last answer has been heard enough
+        if (std::exchange(*chats_shown, false)) (*rebuild)();   // asked from Chats: the answer is in the chat
         input->setText("");
         std::string file;
         if (added->has_value()) {
@@ -471,6 +489,7 @@ int main(int argc, char* argv[]) {
             append("You", text);
         }
         status->setText(tr("Thinking…"));
+        auto passing = std::make_shared<bool>(true);   // the status line says what it's doing, not what went wrong
         send_btn->setVisibility(false);
         stop_btn->setVisibility(true);
         // The answer's words go to the speaker as they come (what it says before
@@ -491,16 +510,20 @@ int main(int argc, char* argv[]) {
             g_speaker.add(words);
         };
         convo.ask(text, Callbacks{
-            [append, status, theirs, speaker, hear](const std::string& who, const std::string& said) {
+            [append, status, passing, theirs, speaker, hear](const std::string& who, const std::string& said) {
                 *theirs = who == speaker;
                 hear(said, true);
                 append(who, said);
                 status->setText(tr("Thinking…"));
+                *passing = true;
             },
             [more_text, hear](const std::string& more) { hear(more, false); more_text(more); },
-            [status](const std::string& s) { status->setText(s); },
-            [status, send_btn, stop_btn, keep_chat, problem, reading] {
-                if (status->text().ends_with("…")) status->setText("");
+            [status, passing](const std::string& s, bool for_now) {
+                status->setText(s);
+                *passing = for_now;
+            },
+            [status, passing, send_btn, stop_btn, keep_chat, problem] {
+                if (*passing) status->setText("");
                 send_btn->setVisibility(true);
                 stop_btn->setVisibility(false);
                 if (convo.cancelled()) g_speaker.stop();
@@ -532,8 +555,14 @@ int main(int argc, char* argv[]) {
                 const bool more = std::exchange(g_listening_more, false);
                 // Listening for more: nobody said anything, or "that's all": it just ends.
                 if (more && error == kHeardNobody) { status->setText(""); return; }
-                if (!error.empty()) { status->setText(error); return; }
+                if (!error.empty()) { status->setText(tr(error)); return; }   // (voice.cc's own sentences)
                 if (more && endsConversation(text)) { status->setText(tr("OK.")); return; }
+                // Something typed meanwhile (or an answer on its way): the words go after it, theirs to send.
+                if (const std::string typed = trim(input->text()); !typed.empty() || convo.busy()) {
+                    input->setText(typed.empty() ? text : typed + " " + text);
+                    if (!convo.busy()) status->setText(tr("Added to what you were typing: press Send when it's ready."));
+                    return;
+                }
                 status->setText("");
                 input->setText(text);
                 g_by_voice = true;
@@ -541,21 +570,27 @@ int main(int argc, char* argv[]) {
             });
         });
     };
+    // The microphone is on its way (a headset's takes a moment): pressed again, it's the same listen.
+    // (For a few seconds: if the desktop never answers, Speak still works.)
+    static std::chrono::steady_clock::time_point opening_until{};
     g_listen = [status, speak_label, finish_ptr](bool more) {
         if (voice.recording()) { (*finish_ptr)(); return; }
+        if (std::chrono::steady_clock::now() < opening_until) return;
         if (!more) cancelFollowUp();   // asked for: not one on its way as well
         g_listening_more = more;
         if (convo.busy()) { listenEnded(); return; }
         g_speaker.stop();   // not while it's talking: the microphone would hear it
-        if (!voice.available()) { status->setText(voice.unavailableReason()); listenEnded(); return; }
+        if (!voice.available()) { status->setText(tr(voice.unavailableReason())); listenEnded(); return; }
         // The desktop's microphone switch wins: don't listen while it's off.
         if (!g_xbus) return;
+        opening_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         g_xbus->Call("com.freebsdx.MicMute", static_cast<uint32_t>(MicMuteOpcode::GetState), {},
             [status, speak_label, finish_ptr, more](const XBusMessage& r) {
                 MicMuteState st{};
                 std::memcpy(&st, r.payload_, sizeof(st));
                 const bool muted = st.muted_ != 0;
                 XApplication::post([muted, status, speak_label, finish_ptr, more] {
+                    if (muted) opening_until = {};
                     if (muted) { status->setText(tr("The microphone is muted (Quick Settings).")); listenEnded(); return; }
                     // When they stop talking (or at the limit) it stops by itself:
                     // carry on as if Done was pressed.
@@ -566,6 +601,8 @@ int main(int argc, char* argv[]) {
                     };
                     voice.setLanguage(Translator::global().language());   // the desktop's: quicker than guessing
                     openMicrophone([status, speak_label, stopped, more](int fd, AudioInputReply r) {
+                        opening_until = {};
+                        if (fd >= 0 && voice.recording()) { ::close(fd); return; }   // (listening already)
                         if (fd < 0) { status->setText(microphoneProblem(r.status_)); listenEnded(); return; }
                         // (A follow-up waits less for someone to start: they've just heard the answer.)
                         if (!voice.start(fd, static_cast<int>(r.sample_rate_), static_cast<int>(r.channels_), stopped,
@@ -618,9 +655,6 @@ int main(int argc, char* argv[]) {
     input_row->addChild(stop_btn);
 
     // ── Settings panel (hidden until asked for) ───────────────────────────────
-    auto settings_shown = std::make_shared<bool>(false);
-    auto rebuild = std::make_shared<std::function<void()>>();
-
     auto settings_panel = std::make_shared<SettingsPanel>(settings, SettingsPanel::Colours{kPanel, kAccent, kDim, kWhite},
         [status, settings_shown, rebuild, apply_settings](const SettingsDraft& d) {
             if (convo.busy()) { status->setText(tr("Wait for the answer (or press Stop) before changing the server.")); return; }
@@ -647,7 +681,6 @@ int main(int argc, char* argv[]) {
     title->setColor(kWhite);
     auto spacer = std::make_shared<Spacer>(1, 1);
     spacer->setFlexGrow(1.0f);
-    auto chats_shown = std::make_shared<bool>(false);
     auto new_btn = std::make_shared<ButtonWidget>(tr("New chat"), [clear_transcript, status, chats_shown, rebuild] {
         if (convo.busy()) return;
         convo.clear();
@@ -666,13 +699,14 @@ int main(int argc, char* argv[]) {
     chats_scroll->setFlexGrow(1.0f);
     auto fill_chats = std::make_shared<std::function<void()>>();
     // Back to a kept chat: on screen as it was, and the server carries on from it.
-    auto open_chat = [chats_shown, rebuild, show_turns, status](const std::string& id) {
+    auto open_chat = [chats_shown, rebuild, show_turns, status, leave_chat](const std::string& id) {
         const Chat* c = chats.find(id);
         if (!c || convo.busy()) return;
+        leave_chat();
         current = *c;
         const ServerConfig now = convo.config();
         // Another way of speaking than it was with: the words alone.
-        (void)convo.restore(now.protocol == c->protocol ? c->messages : plainMessages(c->turns));
+        (void)convo.restore(now.protocol == c->protocol ? c->messages : plainMessages(c->turns), c->mark);
         show_turns();
         status->setText(c->server == now.id ? "" : trf("Carrying on with {0}.", {now.speaker == "Assistant" ? tr("Assistant") : now.speaker}));
         *chats_shown = false;
@@ -698,10 +732,10 @@ int main(int argc, char* argv[]) {
         for (const Memory& m : kept) {
             auto text = std::make_shared<TextWidget>(m.text, 14.0f);
             text->setColor(kWhite);
+            text->setWrap(true);
+            text->setFlexGrow(1.0f);
             auto when = std::make_shared<TextWidget>(m.added, 12.0f);
             when->setColor(kDim);
-            auto grow = std::make_shared<Spacer>(1, 1);
-            grow->setFlexGrow(1.0f);
             auto del = std::make_shared<ButtonWidget>(tr("Forget"), [id = m.id, fill_chats, status] {
                 if (!forgetMemory(id) || !memoriesSaved()) status->setText(tr("Couldn't save what it remembers."));
                 (*fill_chats)();
@@ -715,7 +749,6 @@ int main(int argc, char* argv[]) {
             note->setBackgroundColor(kPanel);
             note->setFlexGrow(1.0f);
             note->addChild(text);
-            note->addChild(grow);
             note->addChild(when);
             auto line = std::make_shared<FlexRow>();
             line->setGap(6.0f);
@@ -767,7 +800,7 @@ int main(int argc, char* argv[]) {
             auto del = std::make_shared<ButtonWidget>(tr("Delete"), [id = c.id, fill_chats, save_chats, status, clear_transcript] {
                 if (convo.busy()) return;
                 if (current.id == id) { convo.clear(); clear_transcript(); }   // (it's gone from the screen too)
-                if (chats.remove(id) && !save_chats()) status->setText("Couldn't save the list.");
+                if (chats.remove(id) && !save_chats()) status->setText(tr("Couldn't save the list."));
                 (*fill_chats)();
             });
             del->setPadding(8.0f);
@@ -784,7 +817,7 @@ int main(int argc, char* argv[]) {
             chats.clear();
             convo.clear();
             clear_transcript();
-            if (!save_chats()) status->setText("Couldn't save the list.");
+            if (!save_chats()) status->setText(tr("Couldn't save the list."));
             (*fill_chats)();
         });
         all->setPadding(6.0f);
@@ -832,6 +865,7 @@ int main(int argc, char* argv[]) {
     auto ask_label = std::make_shared<TextWidget>("", 14.0f);
     ask_label->setColor(kWhite);
     ask_label->setFlexGrow(1.0f);
+    ask_label->setWrap(true);   // all of it is read before Allow
     auto allow_btn = std::make_shared<ButtonWidget>(tr("Allow"), [] { answerAsk(true); });
     allow_btn->setPadding(8.0f);
     allow_btn->setBackgroundColor(kAccent);
@@ -850,6 +884,7 @@ int main(int argc, char* argv[]) {
     setAsk([ask_row, ask_label](const std::string& what) {
         {
             std::lock_guard l(g_asking.m);
+            if (convo.cancelled()) return false;   // Stop was pressed: not asked
             g_asking.waiting = true;
             g_asking.answer.reset();
         }
@@ -929,8 +964,8 @@ int main(int argc, char* argv[]) {
                 if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1) return false;
                 if (!convo.busy() && !g_speaker.speaking()) return false;
                 cancelFollowUp();
-                answerAsk(false);
                 convo.cancel();
+                answerAsk(false);
                 g_speaker.stop();
                 return true;
             });

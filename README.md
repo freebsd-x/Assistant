@@ -11,7 +11,8 @@ and set alarms through Clock. Super+H opens it listening.
 Saving a note, adding an event, and setting or muting the volume each show
 what the AI wants to do, with **Allow** and **Don't Allow**; nothing happens
 until you choose. **Don't Allow**, **Stop** or Esc is a no, and the AI is told
-nothing was changed. Opening an app and reading (the time, weather, notes,
+nothing was changed. **Stop** and Esc also leave out whatever else it wanted to
+do for that question. Opening an app and reading (the time, weather, notes,
 calendar, volume) don't ask.
 
 Dark mode, brightness, Bluetooth and Wi-Fi only Settings may change, so the
@@ -83,7 +84,8 @@ shopping list"), goes to the AI.
   another time moves all of them; moving it to another day, or snoozing it,
   moves just that one.
 - All of this is understood here, without the AI. The AI can add, list and
-  cancel, skip, move and snooze them too, for wordings this doesn't catch.
+  cancel, skip, move and snooze them too, for wordings this doesn't catch; it
+  asks first, canceling and skipping included.
 
 ## Ask about a file
 
@@ -264,7 +266,8 @@ Press **Speak** and talk. When you pause for a little over a second it stops
 listening by itself (or press **Done**); it also gives up if nobody speaks for 8
 seconds, and stops at 30 seconds. It goes by how much louder than the room your
 voice is, so a fan or a hum doesn't keep it listening. What you said is turned
-into text on this computer with whisper.cpp, put in the box and sent. Your
+into text on this computer with whisper.cpp, put in the box and sent (if you'd
+started typing something, it goes after that, for you to send). Your
 voice never leaves the machine; only the text goes to the AI server. Korean and
 English both work with the multilingual models; it listens for the desktop's
 language (Settings, Language), which is quicker than working it out.
@@ -379,5 +382,10 @@ until it answers (at most 12 rounds). With Claude it uses medium effort and,
 except for Haiku, refusal fallbacks. Stop cancels the request in flight. A tool
 that changes something first asks through `setAsk` (the window's Allow row) and
 waits on the worker thread for the answer.
+
+Claude's thinking is sent back only while the instructions and tools before it are
+the same (`Conversation::mark()`): once they change (another name for the Assistant,
+an update), or a file's text is taken out of a chat as it's kept, the chat carries
+on without it.
 
 Part of **FreeBSD-X**. Released under the MIT License — see [LICENSE](LICENSE).

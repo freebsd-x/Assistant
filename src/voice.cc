@@ -85,15 +85,15 @@ whisper_context* loadModel(std::string& error, bool gpu) {
     State& s = state();
     if (s.ctx) return s.ctx;
     const int fd = ::openat(s.model_dir, s.model_file.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { error = "couldn't open the speech model"; return nullptr; }
+    if (fd < 0) { error = "Voice: couldn't open the speech model."; return nullptr; }
     std::vector<uint8_t> bytes;
     const bool ok = readAll(fd, bytes);
     ::close(fd);
-    if (!ok) { error = "couldn't read the speech model"; return nullptr; }
+    if (!ok) { error = "Voice: couldn't read the speech model."; return nullptr; }
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = gpu;
     s.ctx = whisper_init_from_buffer_with_params(bytes.data(), bytes.size(), cp);
-    if (!s.ctx) error = "the speech model couldn't be loaded";
+    if (!s.ctx) error = "Voice: the speech model couldn't be loaded.";
     return s.ctx;
 }
 
@@ -213,7 +213,7 @@ bool Voice::preload() {
     std::string error;
     const auto t0 = std::chrono::steady_clock::now();
     if (!loadModel(error, /*gpu=*/true)) {
-        std::cerr << "[Assistant] voice: " << error << "\n";
+        std::cerr << "[Assistant] " << error << "\n";
         return false;
     }
     std::cerr << "[Assistant] voice: " << s.model_file << " loaded in "
@@ -307,7 +307,7 @@ void Voice::transcribe(std::vector<float> pcm, std::function<void(std::string, s
         std::lock_guard l(st.whisper_m);
         std::string error;
         whisper_context* ctx = loadModel(error, /*gpu=*/false);   // (if preload couldn't)
-        if (!ctx) { done({}, "Voice: " + error + "."); return; }
+        if (!ctx) { done({}, error); return; }
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         p.n_threads = st.threads;
         p.language = language.c_str();

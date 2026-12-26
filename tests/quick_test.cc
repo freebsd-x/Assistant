@@ -65,6 +65,17 @@ static void alarms() {
     IS("내일 7시 반에 깨워줘", R"(set_alarm {"time":"07:30","repeat":"once","label":""})");
     IS("오후 3시 알람", R"(set_alarm {"time":"15:00","repeat":"once","label":""})");
     IS("알람 저녁 9시", R"(set_alarm {"time":"21:00","repeat":"once","label":""})");
+    // Evening and night said without am or pm.
+    IS("set an alarm for 7 tonight", R"(set_alarm {"time":"19:00","repeat":"once","label":""})");
+    IS("wake me up at 7 in the evening", R"(set_alarm {"time":"19:00","repeat":"once","label":""})");
+    IS("set an alarm for 12 tonight", R"(set_alarm {"time":"00:00","repeat":"once","label":""})");
+    IS("wake me up at 7 in the morning", R"(set_alarm {"time":"07:00","repeat":"once","label":""})");
+    IS("wake me up at 6 tomorrow morning", R"(set_alarm {"time":"06:00","repeat":"once","label":""})");
+    IS("alarm for 9 tomorrow night", R"(set_alarm {"time":"21:00","repeat":"once","label":""})");
+    IS("밤 12시 알람 맞춰줘", R"(set_alarm {"time":"00:00","repeat":"once","label":""})");
+    IS("밤 2시 알람 맞춰줘", R"(set_alarm {"time":"02:00","repeat":"once","label":""})");
+    IS("밤 11시 알람 맞춰줘", R"(set_alarm {"time":"23:00","repeat":"once","label":""})");
+    IS("오전 12시 알람", R"(set_alarm {"time":"00:00","repeat":"once","label":""})");
     IS("매일 오전 8시에 알람 설정해줘", R"(set_alarm {"time":"08:00","repeat":"every day","label":""})");
     // Left to the model
     IS("what alarms do I have?", "-");
@@ -134,7 +145,23 @@ static void answers() {
     // Said no, or it failed: said so.
     CHECK(quickAnswer("Turn off Bluetooth", *quickCommand("Turn off Bluetooth"),
                       {"The person said no, so nothing was changed. Don't try it another way."}) == "OK, nothing was changed.");
-    CHECK(quickAnswer("블루투스 꺼줘", *quickCommand("블루투스 꺼줘"), {"Settings didn't answer.", true}) == "Settings didn't answer.");
+    CHECK(quickAnswer("블루투스 꺼줘", *quickCommand("블루투스 꺼줘"), {"The sound service didn't answer.", true}) ==
+          "데스크톱이 응답하지 않았어요. 잠시 후 다시 해 주세요.");
+    CHECK(quickAnswer("Turn off Bluetooth", *quickCommand("Turn off Bluetooth"), {"It didn't answer.", true}) == "It didn't answer.");
+    // Not an error, and not done: never said as if it was.
+    const auto undone = [](const char* q, ToolOutput::NotDone why) {
+        ToolOutput out{"(what the model is told)"};
+        out.not_done = why;
+        return quickAnswer(q, *quickCommand(q), out);
+    };
+    using NotDone = ToolOutput::NotDone;
+    CHECK(undone("timer for 3 minutes", NotDone::Unanswered) == "Clock asked you to allow it and got no answer, so nothing was changed.");
+    CHECK(undone("3분 타이머", NotDone::Unanswered) == "시계에서 허용할지 물었지만 답이 없어서, 아무것도 바꾸지 않았어요.");
+    CHECK(undone("Set an alarm for 6pm", NotDone::Stopped) == "Stopped: nothing was changed.");
+    CHECK(undone("turn on bluetooth", NotDone::CantHere) == "This computer has no Bluetooth adapter.");
+    CHECK(undone("set brightness to 50", NotDone::CantHere) == "This computer's screen brightness can't be set from here.");
+    CHECK(undone("turn on dark mode", NotDone::DidntChange).find("didn't change") != std::string::npos);
+    CHECK(undone("다크 모드 켜줘", NotDone::Unanswered).rfind("설정에서", 0) == 0);
 }
 
 // Listening for more after an answer: what ends the conversation.
@@ -221,6 +248,8 @@ static void calendarAdds() {
     ON("add call with the bank tomorrow at 9 pm", ADD("Call with the bank", "2026-12-23", "21:00"));
     ON("add an event called Standup today at 4:15", ADD("Standup", "2026-12-22", "16:15"));
     ON("schedule a movie tonight at 8", ADD("Movie", "2026-12-22", "20:00"));
+    ON("schedule a movie tonight at midnight", ADD("Movie", "2026-12-23", "00:00"));   // (the night's small hours: the next day)
+    ON("schedule a movie friday night at 9", ADD("Movie", "2026-12-25", "21:00"));
     ON("내일 오후 3시에 치과 일정 추가해 줘", ADD("치과", "2026-12-23", "15:00"));
     ON("금요일 3시 회의 잡아 줘", ADD("회의", "2026-12-25", "15:00"));
     ON("다음 주 월요일에 회의 추가해 줘", ADD("회의", "2026-12-28", ""));
@@ -288,6 +317,11 @@ static void reminders() {   // (Tuesday 2026-12-22, 10:00)
     ON("remind me at 8 to call Sam", REMIND("Call Sam", "2026-12-23", "08:00"));   // (8 AM is gone: tomorrow)
     ON("Remind me about the meeting at 2", REMIND("The meeting", "2026-12-22", "14:00"));
     ON("Remind me to buy milk", REMIND("Buy milk", "", ""));    // (when? asked)
+    // The night's small hours are the next day's, not this morning's, already gone.
+    ON("remind me tonight at midnight to lock the door", REMIND("Lock the door", "2026-12-23", "00:00"));
+    ON("remind me tonight at 12 to lock the door", REMIND("Lock the door", "2026-12-23", "00:00"));
+    ON("오늘 밤 12시에 문 닫으라고 알려 줘", REMIND("문 닫기", "2026-12-23", "00:00"));
+    ON("내일 새벽 2시에 약 먹으라고 알려 줘", REMIND("약 먹기", "2026-12-23", "02:00"));
     ON("5시에 엄마한테 전화하라고 알려 줘", REMIND("엄마한테 전화하기", "2026-12-22", "17:00"));
     ON("내일 아침 9시에 약 먹으라고 알려줘", REMIND("약 먹기", "2026-12-23", "09:00"));
     ON("30분 후에 오븐 확인하라고 알려 줘", REMIND("오븐 확인하기", "2026-12-22", "10:30"));

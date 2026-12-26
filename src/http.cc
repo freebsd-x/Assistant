@@ -151,7 +151,11 @@ std::string httpErrorMessage(const HttpResult& r) {
         const Json& e = j.isArray() ? j[0]["error"] : j["error"];
         msg = e.isString() ? e.str() : e["message"].str();
     }
-    if (msg.size() > 300) msg = msg.substr(0, 300) + "…";
+    if (msg.size() > 300) {   // (at a whole character)
+        size_t cut = 300;
+        while (cut && (static_cast<unsigned char>(msg[cut]) & 0xC0) == 0x80) --cut;
+        msg = msg.substr(0, cut) + "…";
+    }
     return msg;
 }
 

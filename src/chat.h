@@ -48,6 +48,12 @@ std::vector<Json> openAiResults(const std::vector<ToolCall>& calls, const std::v
 // instead), as chats.json keeps it: a picture stays only in the conversation that's
 // open (the API's history is only ever added to), never on the disk.
 Json withoutPictures(const Json& messages);
+// The conversation with Claude's own reasoning taken out, its words and tools kept. Each piece
+// of it is good only after exactly what came before it (the API refuses it otherwise), and it
+// can repeat what it read: it goes when a file's text is taken out, or the instructions change.
+Json withoutThinking(const Json& messages);
+// What those instructions (and the tools) are, in a few letters: to see that they've changed.
+std::string instructionsMark(const ServerConfig& c);
 
 // For a model on this PC: the request that has it read the instructions and tools
 // every question starts with, ahead of the first one (a login script sends it).
@@ -116,7 +122,8 @@ struct Callbacks {
     // the words that follow it.
     std::function<void(const std::string& speaker, const std::string& said)> say;
     std::function<void(const std::string& more)> more;
-    std::function<void(const std::string&)> status;   // "checking the weather…", errors
+    // "checking the weather…" (`passing`: it goes when the answer ends), or what went wrong.
+    std::function<void(const std::string&, bool passing)> status;
     std::function<void()> finished;
 };
 
@@ -137,7 +144,9 @@ public:
     // What the server is sent each turn (in the configured protocol's form), to
     // keep; and putting a kept one back. Not while an answer is coming.
     [[nodiscard]] Json history() const;
-    bool restore(Json messages);
+    bool restore(Json messages, std::string mark = {});
+    // The instructions the history was made with (instructionsMark), to keep with it.
+    [[nodiscard]] std::string mark() const;
 
     // Runs one turn on a worker thread; callbacks are posted to the UI thread.
     // `file`: a file the person added to the question (FileText::block), or "".
@@ -151,6 +160,7 @@ private:
     bool configured_ = false;
     bool tools_unsupported_ = false;   // the local model said it can't use tools
     Json messages_ = Json::array();
+    std::string mark_;                 // instructionsMark, as messages_ was made
     std::atomic<bool> busy_{false};
     std::atomic<bool> cancelled_{false};
 };

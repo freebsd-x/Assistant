@@ -25,6 +25,7 @@ struct Chat {
     std::string server;           // the server id it was with ("anthropic", "llamacpp")
     Protocol    protocol = Protocol::Anthropic;
     Json        messages = Json::array();   // in that protocol's form
+    std::string mark;             // the instructions they were made with (chat.h, instructionsMark)
     std::vector<Turn> turns;
 };
 

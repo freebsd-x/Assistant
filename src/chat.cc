@@ -1,5 +1,7 @@
 #include "chat.h"
 
+#include <cstdint>
+#include <cstdio>
 #include <ctime>
 
 #include "http.h"
@@ -282,6 +284,32 @@ Json withoutPictures(const Json& messages) {
     return out;
 }
 
+Json withoutThinking(const Json& messages) {
+    Json out = Json::array();
+    for (const Json& m : messages.items()) {
+        if (!m.isObject() || !m["content"].isArray()) { out.push(m); continue; }
+        Json blocks = Json::array();
+        for (const Json& b : m["content"].items())
+            if (b["type"].str() != "thinking" && b["type"].str() != "redacted_thinking") blocks.push(b);
+        if (blocks.size() == 0 && m["content"].size() > 0) continue;   // (it was only that)
+        Json copy = m;
+        copy.set("content", std::move(blocks));
+        out.push(std::move(copy));
+    }
+    return out;
+}
+
+std::string instructionsMark(const ServerConfig& c) {
+    if (c.protocol != Protocol::Anthropic) return "";
+    const std::string system = systemPrompt(c);
+    const Json body = anthropicRequest(c, system.c_str(), Json::array());
+    uint64_t h = 14695981039346656037ull;   // (FNV-1a: the same from one version to the next)
+    for (const char ch : system + "\n" + body["tools"].dump()) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+    return hex;
+}
+
 // ── Answers streamed as they're written ───────────────────────────────────────
 
 StreamReader::StreamReader(Protocol p, std::function<void(const std::string&)> words)
@@ -476,10 +504,13 @@ void Conversation::clear() {
 
 Json Conversation::history() const { std::lock_guard l(m_); return messages_; }
 
-bool Conversation::restore(Json messages) {
+std::string Conversation::mark() const { std::lock_guard l(m_); return mark_; }
+
+bool Conversation::restore(Json messages, std::string mark) {
     std::lock_guard l(m_);
     if (busy_ || !messages.isArray()) return false;
     messages_ = std::move(messages);
+    mark_ = std::move(mark);
     return true;
 }
 
@@ -494,9 +525,11 @@ void Conversation::ask(const std::string& text, Callbacks cb, const std::string&
 }
 
 void Conversation::runTurn(const std::string& text, const std::string& file, const Callbacks& cb) {
-    const auto status = [&cb](std::string s) {
-        fbx::xkit::XApplication::post([f = cb.status, s = std::move(s)] { f(s); });
+    const auto say_status = [&cb](std::string s, bool passing) {
+        fbx::xkit::XApplication::post([f = cb.status, s = std::move(s), passing] { f(s, passing); });
     };
+    const auto status = [&](std::string s) { say_status(std::move(s), false); };
+    const auto doing = [&](std::string s) { say_status(std::move(s), true); };
     ServerConfig c;
     Json messages;
     bool with_tools;
@@ -506,6 +539,17 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         messages = messages_;
         with_tools = !tools_unsupported_;
     }
+    // Renamed, or a newer Assistant's tools: Claude's earlier reasoning was after other instructions.
+    const std::string mark = instructionsMark(c);
+    {
+        std::lock_guard l(m_);
+        if (mark_ != mark) messages = withoutThinking(messages);
+    }
+    const auto join = [&] {   // (the turn is done: it's the history now)
+        std::lock_guard l(m_);
+        messages_ = std::move(messages);
+        mark_ = mark;
+    };
     const std::string who = c.speaker;
     setReader(who, isLocalHost(c.url.host));
     setPictures(seesPictures(c), providerOf(c));
@@ -523,7 +567,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         const bool morning = q->tool == "morning_summary";
         const bool others_words = q->tool == "list_notifications" || q->tool == "clear_notifications" || q->or_notices || morning;
         if (others_words) setReader(who, true);
-        status(toolActivity(q->tool) + "\u2026");
+        doing(toolActivity(q->tool) + "\u2026");
         const ToolOutput out = runQuick(*q);
         if (q->kind == QuickCommand::Kind::Do) {
             const std::string answer = quickAnswer(text, *q, out);
@@ -533,8 +577,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
                 ? std::string(morning ? "(Said here, on this computer: the person's day, with their calendar and notifications. Those words aren't kept in this conversation.)"
                                       : "(Said here, on this computer: the person's notifications. Their words aren't kept in this conversation.)")
                 : answer}}));
-            std::lock_guard l(m_);
-            messages_ = std::move(messages);
+            join();
             return;
         }
         if (!out.error) question += "\n\n" + quickNote(*q, out);
@@ -547,8 +590,7 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
     const auto stopped = [&] {
         if (const std::string said = trim(partial); !said.empty()) {
             messages.push(obj({{"role", "assistant"}, {"content", said}}));
-            std::lock_guard l(m_);
-            messages_ = std::move(messages);
+            join();
         }
         status(fbx::xkit::tr("Stopped."));
     };
@@ -600,15 +642,13 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
         if (!reply.text.empty() && !shown)
             fbx::xkit::XApplication::post([f = cb.say, who, t = reply.text] { f(who, t); });
         if (reply.cut_off) status(fbx::xkit::tr("(The answer was cut off: it ran too long.)"));
-        if (reply.calls.empty()) {
-            std::lock_guard l(m_);
-            messages_ = std::move(messages);
-            return;
-        }
+        if (reply.calls.empty()) { join(); return; }
+        partial.clear();   // (it's in the history, with the tools it asked for)
 
         std::vector<ToolOutput> outputs;
         for (const ToolCall& call : reply.calls) {
-            status(toolActivity(call.name) + "…");
+            if (cancelled_) { stopped(); return; }   // Stop: none of the rest, either
+            doing(toolActivity(call.name) + "…");
             outputs.push_back(call.bad_input.empty() ? runTool(call.name, call.input)
                                                      : ToolOutput{"The arguments weren't valid JSON.", true});
         }

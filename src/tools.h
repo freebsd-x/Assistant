@@ -32,6 +32,9 @@ struct ToolOutput {
     std::string text;
     bool        error = false;
     std::string png;    // a picture that goes with the text (look_at_window): never saved (withoutPictures)
+    // Not an error, but not done either, and why: the model reads it in the text, and the
+    // built-in commands' answer (quickAnswer) must not say it was done.
+    enum class NotDone { No, Unanswered, Stopped, CantHere, DidntChange } not_done = NotDone::No;
 };
 
 // Set once the app is connected (from XApplication::Run's on_init).
@@ -91,7 +94,9 @@ void answerFromApp(const std::string& what);
 // years away (a small model makes one up when none was given).
 std::string dateProblem(const std::string& date, std::time_t now);
 
-ToolOutput runTool(const std::string& name, const Json& input);
+// `their_words`: the person asked for exactly this (a built-in command), not a model: canceling
+// or skipping a reminder isn't asked about again.
+ToolOutput runTool(const std::string& name, const Json& input, bool their_words = false);
 // "checking the weather", for the status line.
 std::string toolActivity(const std::string& name);
 

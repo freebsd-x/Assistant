@@ -52,7 +52,11 @@ Json toJson(const Chat& c) {
     j.set("updated", Json(static_cast<double>(c.updated)));
     j.set("server", c.server);
     j.set("protocol", protocolName(c.protocol));
-    j.set("messages", withoutFileText(withoutPictures(c.messages)));
+    // Something taken out: Claude's reasoning goes too. It may repeat it, and it's no good after other words.
+    Json messages = withoutFileText(withoutPictures(c.messages));
+    if (messages.dump() != c.messages.dump()) messages = withoutThinking(messages);
+    j.set("messages", std::move(messages));
+    if (!c.mark.empty()) j.set("mark", c.mark);
     j.set("turns", std::move(turns));
     return j;
 }
@@ -63,6 +67,7 @@ bool fromJson(const Json& j, Chat& c) {
     c.title = j["title"].str();
     c.updated = static_cast<int64_t>(j["updated"].num());
     c.server = j["server"].str();
+    c.mark = j["mark"].str();
     c.protocol = j["protocol"].str() == "openai" ? Protocol::OpenAi : Protocol::Anthropic;
     c.messages = j["messages"].isArray() ? j["messages"] : Json::array();
     for (const Json& t : j["turns"].items())

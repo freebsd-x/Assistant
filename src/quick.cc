@@ -138,66 +138,6 @@ std::string hhmm(int h, int m) {
     return b;
 }
 
-std::optional<QuickCommand> alarm(const std::string& s) {
-    const auto make = [](int h, int m, const std::string& repeat) -> std::optional<QuickCommand> {
-        if (h < 0 || h > 23 || m < 0 || m > 59) return std::nullopt;
-        QuickCommand q;
-        q.tool = "set_alarm";
-        q.args.set("time", hhmm(h, m));
-        q.args.set("repeat", repeat);
-        q.args.set("label", "");
-        return q;
-    };
-    smatch m;
-    static const regex en(
-        "^(?:(?:set |add )?(?:an |the |my )?alarm(?: for| at)?|wake me(?: up)?(?: at)?) (\\d{1,2})(?::(\\d{2}))? ?(am|pm|a\\.m\\.|p\\.m\\.)?"
-        "(?: (?:tomorrow|today|tonight|tomorrow morning|in the morning|in the evening))?"
-        "(?: (every day|daily|on weekdays|weekdays|every weekday|on weekends|weekends|every weekend))?$");
-    if (std::regex_match(s, m, en)) {
-        int h = std::stoi(m[1].str());
-        const int mi = m[2].matched ? std::stoi(m[2].str()) : 0;
-        const std::string ap = m[3].str();
-        if (!ap.empty()) {
-            if (h < 1 || h > 12) return std::nullopt;
-            if (ap[0] == 'p' && h != 12) h += 12;
-            if (ap[0] == 'a' && h == 12) h = 0;
-        }
-        const std::string r = m[4].str();
-        const std::string repeat = r.empty() ? "once"
-                                   : r.find("weekend") != std::string::npos ? "weekends"
-                                   : r.find("weekday") != std::string::npos ? "weekdays"
-                                                                            : "every day";
-        return make(h, mi, repeat);
-    }
-    // Korean: "[평일] [아침] 6시 50분[에] 알람", "알람 7시", "7시 반에 깨워줘"
-    std::string c = koCore(s);
-    static const regex wake("^(.+?) ?깨워(?: ?(?:줘|주세요|줄래))?$");
-    static const regex ko_alarm1("^(.+?) ?알람$");
-    static const regex ko_alarm2("^알람 (.+)$");
-    std::string when;
-    if (std::regex_match(c, m, wake) || std::regex_match(c, m, ko_alarm1) || std::regex_match(c, m, ko_alarm2))
-        when = m[1].str();
-    else
-        return std::nullopt;
-    static const regex ko(
-        "^(?:(매일|평일|주말|평일마다|주말마다|주중|매일매일) )?(?:(?:내일|오늘) )?(?:(아침|오전|오후|저녁|밤|새벽) ?)?"
-        "(\\d{1,2}) ?시(?: ?(\\d{1,2}) ?분| ?(반))?(?:에)?(?: (?:매일|평일|주말)(?:마다)?)?$");
-    if (!std::regex_match(when, m, ko)) return std::nullopt;
-    int h = std::stoi(m[3].str());
-    const int mi = m[4].matched ? std::stoi(m[4].str()) : m[5].matched ? 30 : 0;
-    const std::string part = m[2].str();
-    if ((part == "오후" || part == "저녁" || part == "밤") && h < 12) h += 12;
-    if ((part == "아침" || part == "오전" || part == "새벽") && h == 12) h = 0;
-    const std::string r = m[1].str();
-    // (a repeat may come after the time too: "6시 50분 평일")
-    const std::string rest = when.substr(when.rfind(' ') == std::string::npos ? 0 : when.rfind(' ') + 1);
-    std::string repeat = "once";
-    if (r.rfind("평일", 0) == 0 || r == "주중" || rest.rfind("평일", 0) == 0) repeat = "weekdays";
-    else if (r.rfind("주말", 0) == 0 || rest.rfind("주말", 0) == 0) repeat = "weekends";
-    else if (r.rfind("매일", 0) == 0 || rest.rfind("매일", 0) == 0) repeat = "every day";
-    return make(h, mi, repeat);
-}
-
 std::optional<QuickCommand> sound(const std::string& s) {
     QuickCommand q;
     smatch m;
@@ -562,6 +502,77 @@ std::optional<Clock> takeTime(std::string& s, Days::Part part) {
     return std::nullopt;
 }
 
+std::optional<QuickCommand> alarm(const std::string& s) {
+    const auto make = [](int h, int m, const std::string& repeat) -> std::optional<QuickCommand> {
+        if (h < 0 || h > 23 || m < 0 || m > 59) return std::nullopt;
+        QuickCommand q;
+        q.tool = "set_alarm";
+        q.args.set("time", hhmm(h, m));
+        q.args.set("repeat", repeat);
+        q.args.set("label", "");
+        return q;
+    };
+    smatch m;
+    static const regex en(
+        "^(?:(?:set |add )?(?:an |the |my )?alarm(?: for| at)?|wake me(?: up)?(?: at)?) (\\d{1,2})(?::(\\d{2}))? ?(am|pm|a\\.m\\.|p\\.m\\.)?"
+        "(?: (tomorrow|today|tonight|tomorrow morning|tomorrow evening|tomorrow night|in the morning|in the afternoon|in the evening|at night))?"
+        "(?: (every day|daily|on weekdays|weekdays|every weekday|on weekends|weekends|every weekend))?$");
+    if (std::regex_match(s, m, en)) {
+        int h = std::stoi(m[1].str());
+        const int mi = m[2].matched ? std::stoi(m[2].str()) : 0;
+        const std::string ap = m[3].str();
+        if (!ap.empty()) {
+            if (h < 1 || h > 12) return std::nullopt;
+            if (ap[0] == 'p' && h != 12) h += 12;
+            if (ap[0] == 'a' && h == 12) h = 0;
+        } else if (const std::string when = m[4].str(); !when.empty()) {   // ("7 tonight" is 19:00; "7 tomorrow", 07:00)
+            const Days::Part part = when == "tonight" ? Days::Night : partNamed(when.substr(when.rfind(' ') + 1));
+            if (part != Days::None) h = hourOf(h, "", part);
+        }
+        const std::string r = m[5].str();
+        const std::string repeat = r.empty() ? "once"
+                                   : r.find("weekend") != std::string::npos ? "weekends"
+                                   : r.find("weekday") != std::string::npos ? "weekdays"
+                                                                            : "every day";
+        return make(h, mi, repeat);
+    }
+    // Korean: "[평일] [아침] 6시 50분[에] 알람", "알람 7시", "7시 반에 깨워줘"
+    std::string c = koCore(s);
+    static const regex wake("^(.+?) ?깨워(?: ?(?:줘|주세요|줄래))?$");
+    static const regex ko_alarm1("^(.+?) ?알람$");
+    static const regex ko_alarm2("^알람 (.+)$");
+    std::string when;
+    if (std::regex_match(c, m, wake) || std::regex_match(c, m, ko_alarm1) || std::regex_match(c, m, ko_alarm2))
+        when = m[1].str();
+    else
+        return std::nullopt;
+    static const regex ko(
+        "^(?:(매일|평일|주말|평일마다|주말마다|주중|매일매일) )?(?:(?:내일|오늘) )?(?:(아침|오전|오후|저녁|밤|새벽) ?)?"
+        "(\\d{1,2}) ?시(?: ?(\\d{1,2}) ?분| ?(반))?(?:에)?(?: (?:매일|평일|주말)(?:마다)?)?$");
+    if (!std::regex_match(when, m, ko)) return std::nullopt;
+    int h = std::stoi(m[3].str());
+    const int mi = m[4].matched ? std::stoi(m[4].str()) : m[5].matched ? 30 : 0;
+    if (m[2].matched) h = hourOf(h, m[2].str(), Days::None);   // (밤 12시 is midnight, 밤 2시 is 02:00)
+    const std::string r = m[1].str();
+    // (a repeat may come after the time too: "6시 50분 평일")
+    const std::string rest = when.substr(when.rfind(' ') == std::string::npos ? 0 : when.rfind(' ') + 1);
+    std::string repeat = "once";
+    if (r.rfind("평일", 0) == 0 || r == "주중" || rest.rfind("평일", 0) == 0) repeat = "weekdays";
+    else if (r.rfind("주말", 0) == 0 || rest.rfind("주말", 0) == 0) repeat = "weekends";
+    else if (r.rfind("매일", 0) == 0 || rest.rfind("매일", 0) == 0) repeat = "every day";
+    return make(h, mi, repeat);
+}
+
+// "Tonight at midnight", "오늘 밤 2시": the small hours said as a night's belong to the next day.
+// `minute_now`: it's today's small hours already, and they're still to come (-1: not known).
+int nightsDay(const std::string& question, int day, int at, int today, int minute_now = -1) {
+    static const regex night("(?:^| )(?:tonight|(?:tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day) night|at night)(?= |$)|밤");
+    static const regex midnight("(?:^| )midnight(?= |$)|자정");
+    if (at < 0 || at >= 6 * 60) return day;
+    if (!std::regex_search(question, night) && !(day == today && std::regex_search(question, midnight))) return day;
+    return day == today && minute_now >= 0 && minute_now < at ? day : day + 1;
+}
+
 // When in the day, said with no hour ("tomorrow evening", "내일 저녁에"): 9, 12, 3, 6 or 8 o'clock.
 std::optional<Clock> partTime(std::string& s, Days::Part part) {
     static const regex ko_part("(?:^| )(아침|점심|오후|저녁|밤)(?:에)?(?= |$)");
@@ -608,7 +619,7 @@ std::optional<QuickCommand> calendarLook(const std::string& question, int today)
 
 // "Add dentist Friday at 3", "Schedule lunch with Sam next Monday at noon";
 // "내일 오후 3시에 치과 추가해 줘", "다음 주 월요일에 회의 잡아 줘". The day must be said.
-std::optional<QuickCommand> calendarAdd(const std::string& question, const std::string& original, int today) {
+std::optional<QuickCommand> calendarAdd(const std::string& question, const std::string& original, int today, int minute_now) {
     static const regex en_verb("^(add|schedule|put|book|create|make|set up|plan) (.+)$");
     static const regex en_calendar("(?:^| )(?:to|on|in|into) (?:my |the )?(?:calendar|schedule|agenda)(?= |$)");
     static const regex en_event("^(?:an? )?(?:new )?(?:calendar )?(?:event|appointment|entry)(?: (?:called|named|titled|for))? ");
@@ -635,10 +646,11 @@ std::optional<QuickCommand> calendarAdd(const std::string& question, const std::
         return std::nullopt;
     }
     if (std::regex_search(body, not_calendar)) return std::nullopt;
-    const auto days = takeDays(body, today, false);
+    auto days = takeDays(body, today, false);
     if (!days) return std::nullopt;
     auto time = takeTime(body, days->part);
     if (!time) time = partTime(body, days->part);
+    if (time) days = oneDay(nightsDay(question, days->from, time->h * 60 + time->m, today, minute_now), today, days->part);
     std::string title = body;
     if (en) {
         static const regex article("^(?:a|an|the) ");
@@ -997,6 +1009,7 @@ std::optional<QuickCommand> reminder(const std::string& question, const std::str
         if (!time && days) time = partTime(body, days->part);
         if (days) day = days->from;
         if (time) at = time->h * 60 + time->m;
+        if (day != personal::kNoDay && at >= 0) day = nightsDay(question, day, at, today, minute_now);
         if (day != personal::kNoDay && at < 0) at = 9 * 60;
         if (day == personal::kNoDay && at >= 0) day = at > minute_now ? today : today + 1;
         if (day != personal::kNoDay) {
@@ -1199,7 +1212,7 @@ std::optional<QuickCommand> reminderSnooze(const std::string& s) {
 // "Move the milk reminder to 5 pm", "Move my reminder to call Mom to tomorrow at 9";
 // "우유 알림 내일 오후 3시로 옮겨 줘". A day with no time keeps its time; a time with no
 // day keeps its day.
-std::optional<QuickCommand> reminderMove(const std::string& s, int today) {
+std::optional<QuickCommand> reminderMove(const std::string& s, int today, int minute_now) {
     static const regex en1("^(?:move|change|push|reschedule|put)(?: the| my)? (.+?) reminder (?:to|till|until|for) (.+)$");
     static const regex en2("^(?:move|change|push|reschedule|put)(?: the| my)? reminder (?:about|for|to) (.+?) (?:to|till|until) (.+)$");
     static const regex ko("^(.+?) ?(?:리마인더|알림)(?:은|는|을|를)? (.+?)(?:으로|로) ?(?:옮겨|바꿔|변경해|미뤄|당겨) ?(?:줘|줘요|주세요|줄래)?$");
@@ -1210,10 +1223,12 @@ std::optional<QuickCommand> reminderMove(const std::string& s, int today) {
     about = std::regex_replace(about, ko_said, "");
     tidy(about);
     if (about.empty()) return std::nullopt;
-    const auto days = takeDays(when, today, false);
+    const std::string said = when;
+    auto days = takeDays(when, today, false);
     auto time = takeTime(when, days ? days->part : Days::None);
     if (!time && days) time = partTime(when, days->part);
     if (!days && !time) return std::nullopt;
+    if (days && time) days = oneDay(nightsDay(said, days->from, time->h * 60 + time->m, today, minute_now), today, days->part);
     tidy(when);
     if (!when.empty()) return std::nullopt;   // (something else was said: the model reads it)
     QuickCommand q;
@@ -1244,16 +1259,19 @@ std::optional<QuickCommand> quickCommand(const std::string& question, std::time_
     if (auto q = setting(s)) return q;
     if (auto q = weather(s)) return q;
     const int today = todayOf(now);
+    struct tm lt{};
+    localtime_r(&now, &lt);
+    const int minute_now = lt.tm_hour * 60 + lt.tm_min;
     if (auto q = morning(s)) return q;
     if (auto q = calendarLook(s, today)) return q;
-    if (auto q = calendarAdd(s, question, today)) return q;
+    if (auto q = calendarAdd(s, question, today, minute_now)) return q;
     if (auto q = reminderList(s)) return q;
     if (auto q = noticeList(s)) return q;
     if (auto q = noticeClear(s)) return q;
     if (auto q = reminderSkip(s, today)) return q;
     if (auto q = reminderCancel(s)) return q;
     if (auto q = reminderSnooze(s)) return q;
-    if (auto q = reminderMove(s, today)) return q;
+    if (auto q = reminderMove(s, today, minute_now)) return q;
     if (auto q = reminder(s, question, now)) return q;
     return std::nullopt;
 }
@@ -1307,7 +1325,7 @@ ToolOutput runQuick(const QuickCommand& q) {
         return {packed};
     }
     if (q.tool == "cancel_reminder" && q.or_notices) {
-        const ToolOutput r = runTool(q.tool, q.args);
+        const ToolOutput r = runTool(q.tool, q.args, true);
         if (r.error || r.text != "none") return r;
         Json args = Json::object();
         args.set("app", q.args["about"].str());
@@ -1316,7 +1334,7 @@ ToolOutput runQuick(const QuickCommand& q) {
         n.text = "notices:" + n.text;
         return n;
     }
-    return runTool(q.tool, q.args);
+    return runTool(q.tool, q.args, true);   // (their own words: a reminder they cancel isn't asked about)
 }
 
 namespace {
@@ -1411,6 +1429,9 @@ std::string clearedSaid(const std::string& text, bool ko) {
         return ko ? fbx::xkit::tr(m[2].str()) + " 알림을 지웠어요: \u201c" + m[1].str() + "\u201d." : "Cleared the notification from " + m[2].str() + ": \u201c" + m[1].str() + "\u201d.";
     if (std::regex_match(text, m, none))
         return ko ? m[1].str() + " 알림은 없어요." : "There are no notifications from " + m[1].str() + ".";
+    static const regex several("^More than one app is called that: (.+)\\. Which one\\?$");
+    if (ko && std::regex_match(text, m, several)) return "그런 이름의 앱이 여러 개예요: " + m[1].str() + ". 어느 것인가요?";
+    if (ko && text.rfind("The desktop's own notifications", 0) == 0) return "데스크톱 자체의 알림은 하나씩만 지울 수 있어요.";
     if (std::regex_match(text, m, which))
         return ko ? "어느 앱 알림을 지울까요? 이런 앱에서 왔어요: " + m[1].str() + "."
                   : "Which app's notifications should I clear? They're from " + m[1].str() + ".";
@@ -1476,6 +1497,30 @@ std::string morningSaid(const std::string& packed, bool ko) {
 
 }  // namespace
 
+namespace {
+
+// Why it wasn't done, said back (ToolOutput::not_done).
+std::string notDoneSaid(const QuickCommand& q, ToolOutput::NotDone why, bool ko) {
+    using NotDone = ToolOutput::NotDone;
+    const bool clock = q.tool == "set_timer" || q.tool == "set_alarm";
+    switch (why) {
+    case NotDone::Unanswered:
+        if (ko) return std::string(clock ? "시계" : "설정") + "에서 허용할지 물었지만 답이 없어서, 아무것도 바꾸지 않았어요.";
+        return std::string(clock ? "Clock" : "Settings") + " asked you to allow it and got no answer, so nothing was changed.";
+    case NotDone::Stopped: return ko ? "중지했어요. 아무것도 바꾸지 않았어요." : "Stopped: nothing was changed.";
+    case NotDone::CantHere:
+        if (q.args["setting"].str() == "bluetooth") return ko ? "이 컴퓨터에는 블루투스 어댑터가 없어요." : "This computer has no Bluetooth adapter.";
+        return ko ? "이 컴퓨터의 화면 밝기는 여기서 바꿀 수 없어요." : "This computer's screen brightness can't be set from here.";
+    case NotDone::DidntChange:
+        return ko ? "허용하셨지만 바뀌지 않았어요. 하드웨어가 받아들이지 않았을 수 있어요."
+                  : "You allowed it, but it didn't change: the hardware may have refused.";
+    case NotDone::No: break;
+    }
+    return {};
+}
+
+}  // namespace
+
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
     if (out.text.rfind("notices:", 0) == 0) {   // "메일 알림 지워 줘": no such reminder, so its notifications
@@ -1487,7 +1532,12 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         return ko ? "그 시간은 이미 지났어요. 언제 알려 드릴까요?" : "That time has already gone by. When should I remind you?";
     if (out.error && q.tool == "add_calendar_event" && out.text.find("in the past") != std::string::npos)
         return ko ? "그날은 이미 지났어요. 어느 날인지 다시 말해 주세요." : "That day has already gone by. Which day do you mean?";
-    if (out.error) return out.text;
+    if (out.error) {
+        if (!ko) return out.text;
+        if (out.text.find("didn't answer") != std::string::npos) return "데스크톱이 응답하지 않았어요. 잠시 후 다시 해 주세요.";
+        return "하지 못했어요. (" + out.text + ")";
+    }
+    if (out.not_done != ToolOutput::NotDone::No) return notDoneSaid(q, out.not_done, ko);
     if (out.text.rfind("The person said no", 0) == 0)
         return ko ? "알겠어요, 아무것도 바꾸지 않았어요." : "OK, nothing was changed.";
     const Json& a = q.args;

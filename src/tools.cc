@@ -67,8 +67,14 @@ std::string labelOf(const std::string& s) {
 }
 
 // Whether the person lets it go ahead with `what`.
-bool allowed(const std::string& what) { return g_ask && g_ask(what); }
+bool allowed(const std::string& what) { return !stopped() && g_ask && g_ask(what); }   // (Stop: a no, without asking)
 const ToolOutput kRefused{"The person said no, so nothing was changed. Don't try it another way."};
+ToolOutput notDone(ToolOutput::NotDone why, std::string text) {
+    ToolOutput out{std::move(text)};
+    out.not_done = why;
+    return out;
+}
+using NotDone = ToolOutput::NotDone;
 
 // Sends one request on the UI thread and waits here for its reply payload.
 std::optional<std::vector<uint8_t>> callService(const char* service, uint32_t opcode,
@@ -223,11 +229,11 @@ const std::vector<ToolSpec>& toolSpecs() {
         Json cancel = Json::object();
         cancel.set("about", prop("string", "Words of the reminder meant: \"milk\", \"call Mom\"."));
         t.push_back({"cancel_reminder", "Cancel one of the reminders set (only those; not other calendar events); one "
-                     "that repeats stops altogether. Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
+                     "that repeats stops altogether. They're asked first. Returns \"canceled:<it>\" or \"none\".", strictObject(std::move(cancel), {"about"})});
         Json skip = Json::object();
         skip.set("about", prop("string", "Words of the reminder meant: \"trash\", \"medicine\"."));
         skip.set("date", prop("string", "The day to skip, YYYY-MM-DD; \"\" for its next one."));
-        t.push_back({"skip_reminder", "Skip one day of a reminder that repeats; the others stay. Returns \"skipped:<that "
+        t.push_back({"skip_reminder", "Skip one day of a reminder that repeats; the others stay. They're asked first. Returns \"skipped:<that "
                      "day's>\", \"once:<it>\" if it doesn't repeat (cancel_reminder removes that) or \"none\".",
                      strictObject(std::move(skip), {"about", "date"})});
         Json move = Json::object();
@@ -539,11 +545,14 @@ const Reminder* reminderMeant(const std::vector<Reminder>& all, const std::strin
 }
 
 // "canceled:<line>" or "none".
-ToolOutput toolCancelReminder(const Json& in) {
+ToolOutput toolCancelReminder(const Json& in, bool their_words) {
     const auto all = comingReminders();
     if (!all) return {"The Calendar service didn't answer.", true};
     const Reminder* best = reminderMeant(*all, in["about"].str());
     if (!best) return {"none"};
+    if (!their_words && !allowed(best->rule.empty() ? trf("cancel the reminder “{0}”", {best->title})
+                                                    : trf("stop the reminder “{0}” ({1})", {best->title, best->rule})))
+        return kRefused;
     CalendarChange ch{};
     ch.id_ = best->id;
     auto r = callService("com.freebsdx.Calendar", static_cast<uint32_t>(CalendarOpcode::DeleteEvent), &ch, sizeof(ch));
@@ -553,7 +562,7 @@ ToolOutput toolCancelReminder(const Json& in) {
 }
 
 // "skipped:<that day's>", "once:<it>" or "none". The others of it stay.
-ToolOutput toolSkipReminder(const Json& in) {
+ToolOutput toolSkipReminder(const Json& in, bool their_words) {
     const auto all = comingReminders();
     if (!all) return {"The Calendar service didn't answer.", true};
     const Reminder* r = reminderMeant(*all, in["about"].str());
@@ -567,6 +576,7 @@ ToolOutput toolSkipReminder(const Json& in) {
         for (const Reminder& x : *all) if (x.id == id && x.day == day) { r = &x; break; }
         if (!r) return {"That reminder isn't on " + date + ".", true};
     }
+    if (!their_words && !allowed(trf("skip the reminder “{0}” on {1}", {r->title, personal::dayText(r->day)}))) return kRefused;
     CalendarChange ch{};
     ch.id_ = r->id;
     ch.only_day_ = 1;
@@ -958,12 +968,12 @@ ToolOutput toolChangeSetting(const Json& in) {
         char* end = nullptr;
         const long level = std::strtol(value.c_str(), &end, 10);
         if (value.empty() || (*end && *end != '%') || level < 0 || level > 100) return {"brightness must be 0-100.", true};
-        if (!settingsNow().brightness) return {"This computer's screen brightness can't be set from here."};
+        if (!settingsNow().brightness) return notDone(NotDone::CantHere, "This computer's screen brightness can't be set from here.");
         ask = "brightness=" + std::to_string(level);
         done = [level](const SettingsNow& n) { return n.brightness && std::abs(static_cast<long>(*n.brightness) - level) <= 2; };
         said = "The screen brightness is " + std::to_string(level) + "%.";
     } else if (setting == "bluetooth" && (on || off)) {
-        if (!settingsNow().bluetooth) return {"This computer has no Bluetooth adapter."};
+        if (!settingsNow().bluetooth) return notDone(NotDone::CantHere, "This computer has no Bluetooth adapter.");
         ask = std::string("bluetooth=") + (on ? "1" : "0");
         done = [on](const SettingsNow& n) { return n.bluetooth && *n.bluetooth == on; };
         said = on ? "Bluetooth is on." : "Bluetooth is off.";
@@ -988,18 +998,18 @@ ToolOutput toolChangeSetting(const Json& in) {
     for (int i = 0; i < 120; ++i) {
         std::optional<bool> answer;
         if (const auto a = answerTo(number)) answer = *a == "yes";
-        if (stopped()) return {"Stopped while Settings was asking; nothing changed from here."};
+        if (stopped()) return notDone(NotDone::Stopped, "Stopped while Settings was asking; nothing changed from here.");
         if (answer && !*answer) return {"The person said no in Settings, so nothing was changed. Don't try it another way."};
         if (answer) {   // allowed: the change takes a moment
             for (int j = 0; j < 20; ++j) {
                 if (done(settingsNow())) return {"Done. " + said};
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
             }
-            return {"The person allowed it in Settings, but it didn't change (the hardware may have refused)."};
+            return notDone(NotDone::DidntChange, "The person allowed it in Settings, but it didn't change (the hardware may have refused).");
         }
         if (done(settingsNow())) return {"Done. " + said};
     }
-    return {"Settings asked the person and they haven't answered. Don't ask again unless they want to."};
+    return notDone(NotDone::Unanswered, "Settings asked the person and they haven't answered. Don't ask again unless they want to.");
 }
 
 // The Clock asks the person (Allow / Don't Allow in its window) and says which.
@@ -1008,11 +1018,11 @@ ToolOutput askClock(const std::string& what, const std::string& done) {
     askApp("com.freebsdx.clock", what, number);
     for (int i = 0; i < 120; ++i) {
         const auto a = answerTo(number);
-        if (stopped()) return {"Stopped while Clock was asking; nothing was set from here."};
+        if (stopped()) return notDone(NotDone::Stopped, "Stopped while Clock was asking; nothing was set from here.");
         if (a && *a == "yes") return {done};
         if (a) return {"The person said no in Clock, so nothing was set. Don't try it another way."};
     }
-    return {"Clock asked the person and they haven't answered. Don't ask again unless they want to."};
+    return notDone(NotDone::Unanswered, "Clock asked the person and they haven't answered. Don't ask again unless they want to.");
 }
 
 ToolOutput toolSetTimer(const Json& in) {
@@ -1109,13 +1119,15 @@ ToolOutput toolListMemories() {
 
 // ── A file the person chooses ─────────────────────────────────────────────────
 
-std::string g_reader = "the AI";   // who a file's text goes to (setReader)
+std::string g_reader;   // ("": the AI) who a file's text goes to (setReader)
 bool g_reader_here = false;        // a model on this computer: it gets less of a file
+
+std::string readerShown() { return g_reader.empty() ? tr("the AI") : g_reader == "Assistant" ? tr("Assistant") : g_reader; }
 
 ToolOutput toolChooseFile(const Json& in) {
     // The app is sandboxed: it can't open a file by its name, so the person chooses
     // it in the desktop's file chooser, and that one file is all it gets.
-    std::string title = "Choose a file for " + g_reader;
+    std::string title = trf("Choose a file for {0}", {readerShown()});
     if (const std::string about = labelOf(in["about"].str()); !about.empty()) title += ": " + about;
     size_t cut = std::min<size_t>(title.size(), 63);   // (the chooser's title holds 63 bytes)
     while (cut < title.size() && cut && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
@@ -1421,7 +1433,7 @@ ToolOutput toolLookAtWindow() {
         if (squashed(title) == squashed(app)) title.clear();   // "the Calculator window", not "… “Calculator”"
         const std::string named = app.empty() ? title : app;
         const bool asked = title.empty() || app.empty()
-            ? allowed(trf("send a picture of the {0} window to {1}", {named.empty() ? std::string("app") : named, g_provider}))
+            ? allowed(trf("send a picture of the {0} window to {1}", {named.empty() ? tr("app") : named, g_provider}))
             : allowed(trf("send a picture of the {0} window “{1}” to {2}", {app, title, g_provider}));
         if (!asked) return {"The person said no, so no picture was taken or sent. Don't ask for one again unless they do."};
         AssistantWindow req{};
@@ -1451,7 +1463,7 @@ ToolOutput toolLookAtWindow() {
 
 ToolOutput toolListNotifications() {
     // Read by a model elsewhere: what others wrote to the person goes only if they say so.
-    if (!g_reader_here && !allowed(trf("let {0} read your notifications", {g_reader})))
+    if (!g_reader_here && !allowed(trf("let {0} read your notifications", {readerShown()})))
         return {"The person said no, so the notifications weren't read. Don't ask for them again unless they do."};
     const auto all = readNotices();
     if (!all) return {"The notifications couldn't be read.", true};
@@ -1532,7 +1544,7 @@ void setUserWords(const std::string& words) {
     g_user_words = words;
 }
 
-ToolOutput runTool(const std::string& name, const Json& input) {
+ToolOutput runTool(const std::string& name, const Json& input, bool their_words) {
     if (name == "get_current_time") return toolTime();
     if (name == "get_weather") return toolWeather();
     if (name == "create_note") return toolCreateNote(input);
@@ -1540,8 +1552,8 @@ ToolOutput runTool(const std::string& name, const Json& input) {
     if (name == "add_calendar_event") return toolAddEvent(input);
     if (name == "add_reminder") return toolAddReminder(input);
     if (name == "list_reminders") return toolListReminders();
-    if (name == "cancel_reminder") return toolCancelReminder(input);
-    if (name == "skip_reminder") return toolSkipReminder(input);
+    if (name == "cancel_reminder") return toolCancelReminder(input, their_words);
+    if (name == "skip_reminder") return toolSkipReminder(input, their_words);
     if (name == "move_reminder") return toolMoveReminder(input);
     if (name == "snooze_reminder") return toolSnoozeReminder(input);
     if (name == "list_calendar_events") return toolListEvents(input);
@@ -1626,7 +1638,7 @@ std::string base64(std::string_view bytes) {
 }
 
 void setReader(const std::string& name, bool on_this_computer) {
-    g_reader = name.empty() ? "the AI" : name;
+    g_reader = name;
     g_reader_here = on_this_computer;
 }
 

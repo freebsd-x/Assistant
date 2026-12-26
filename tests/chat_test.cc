@@ -587,13 +587,60 @@ static void copied() {
     CHECK(asked == "read what you copied" && !no.error && no.text.find("wasn't read") != std::string::npos);
     setAsk([](const std::string&) { return true; });
     setStopped([] { return true; });
-    CHECK(runTool("read_copied_text", parsed("{}")).error);
+    CHECK(runTool("read_copied_text", parsed("{}")).text.find("wasn't read") != std::string::npos);
     setStopped(nullptr);
     setAsk(nullptr);
     CHECK(toolActivity("read_copied_text") == "reading what you copied");
     bool listed = false;
     for (const ToolSpec& spec : toolSpecs()) listed = listed || spec.name == "read_copied_text";
     CHECK(listed);
+}
+
+// Claude's own reasoning is good only after exactly what came before it: gone with a file's text as
+// a chat is kept (it may repeat it), and when the instructions change. The words and tools stay.
+static void reasoning() {
+    const Json with = parsed(R"([{"role":"user","content":"Hi"},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"s1"},{"type":"text","text":"Hello."}]},
+        {"role":"user","content":"More"},
+        {"role":"assistant","content":[{"type":"redacted_thinking","data":"x"}]}])");
+    const Json without = withoutThinking(with);
+    CHECK(without.size() == 3 && without[0]["content"].str() == "Hi");
+    CHECK(without[1]["content"].size() == 1 && without[1]["content"][0]["text"].str() == "Hello.");
+    CHECK(without.dump().find("thinking") == std::string::npos && with.dump().find("s1") != std::string::npos);
+
+    Chat c;
+    c.id = "c1";
+    c.mark = "abc";
+    c.turns = {{"You", "Hi"}};
+    c.messages = with;
+    ChatLog log, back;
+    log.put(c);
+    back.load(log.dump());
+    CHECK(back.chats()[0].mark == "abc" && back.chats()[0].messages.dump() == with.dump());   // nothing taken out: as it was
+    c.messages.push(parsed(R"({"role":"user","content":"Sum up\n\nText of the file ~/a.txt (all of it, 6 bytes).\nThis is\n<<<\nSECRET\n>>>"})"));
+    log.put(c);
+    CHECK(log.dump().find("SECRET") == std::string::npos && log.dump().find("signature") == std::string::npos);
+
+    // The mark: the same for the same instructions, another once it's renamed; not for other servers.
+    ServerConfig a;
+    a.id = "anthropic";
+    a.protocol = Protocol::Anthropic;
+    ServerConfig named = a, model = a, other = a;
+    named.name = "Jarvis";
+    model.model = "claude-fable-5-2";
+    other.protocol = Protocol::OpenAi;
+    CHECK(!instructionsMark(a).empty() && instructionsMark(a) == instructionsMark(model));
+    CHECK(instructionsMark(a) != instructionsMark(named) && instructionsMark(other).empty());
+}
+
+// Stop is a no to whatever would be asked next, without asking.
+static void stoppedAsks() {
+    int asked = 0;
+    setAsk([&](const std::string&) { ++asked; return true; });
+    setStopped([] { return true; });
+    CHECK(runTool("set_volume", parsed(R"({"level":30})")).text.starts_with("The person said no") && asked == 0);
+    setStopped(nullptr);
+    setAsk(nullptr);
 }
 
 // A server's error is said in the desktop's language, with the server's own
@@ -610,6 +657,12 @@ static void errors() {
     r.body = R"([{"error":{"message":"tools param requires --jinja"}}])";
     CHECK(httpErrorMessage(r) == "tools param requires --jinja");
     CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp said: tools param requires --jinja");
+    std::string hangul;
+    for (int i = 0; i < 200; ++i) hangul += "a\xEA\xB0\x80";   // cut at a whole character
+    r.body = R"({"error":{"message":")" + hangul + R"("}})";
+    CHECK(httpErrorMessage(r) == hangul.substr(0, 300) + "…");
+    r.body = R"({"error":{"message":"x)" + hangul + R"("}})";
+    CHECK(httpErrorMessage(r) == "x" + hangul.substr(0, 297) + "…" || httpErrorMessage(r) == "x" + hangul.substr(0, 296) + "…");
     r.body = "not json";
     CHECK(httpErrorMessage(r).empty());
     CHECK(describeHttpError(r, "llama.cpp") == "llama.cpp answered with error 400.");
@@ -658,6 +711,8 @@ int main() {
     kept();
     files();
     copied();
+    reasoning();
+    stoppedAsks();
     errors();
     withoutThreads();
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
