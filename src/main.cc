@@ -889,7 +889,7 @@ int main(int argc, char* argv[]) {
     ask_row->addChild(allow_btn);
     ask_row->addChild(deny_btn);
     ask_row->setVisibility(false);
-    setAsk([ask_row, ask_label](const std::string& what) {
+    setAsk([ask_row, ask_label, allow_btn, deny_btn, input](const std::string& what) {
         {
             std::lock_guard l(g_asking.m);
             if (convo.cancelled()) return false;   // Stop was pressed: not asked
@@ -911,7 +911,10 @@ int main(int argc, char* argv[]) {
             yes = *g_asking.answer;
             g_asking.waiting = false;
         }
-        XApplication::post([ask_row] {
+        XApplication::post([ask_row, allow_btn, deny_btn, input] {
+            // (Answered by keyboard: it goes back to where the next question is typed.)
+            const auto at = XApplication::getFocusedElement();
+            if (const auto on = at ? at->sourceWidget() : nullptr; on && (on == allow_btn || on == deny_btn)) input->focus();
             ask_row->setVisibility(false);
             ask_row->setPadding(0);
             XApplication::requestFrame();
