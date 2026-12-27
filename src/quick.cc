@@ -1,6 +1,7 @@
 #include "quick.h"
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -182,6 +183,48 @@ std::optional<QuickCommand> sound(const std::string& s) {
     }
     if (std::regex_match(s, ko_unmute)) return mute(false);
     if (std::regex_match(s, ko_mute)) return mute(true);
+    return std::nullopt;
+}
+
+// "pause the music", "next song", "what's playing?"; "노래 멈춰", "다음 곡", "지금 나오는 노래
+// 뭐야?": the player that is open, as the keyboard's media keys. Not "play some jazz": what
+// to play is the model's to work out.
+std::optional<QuickCommand> music(const std::string& s) {
+    const auto does = [](const char* action) {
+        QuickCommand q;
+        q.tool = "control_music";
+        q.args.set("action", action);
+        return q;
+    };
+    static const regex en_pause("^(?:pause|stop)(?: the| my| this)? (?:music|song|track|playback)$");
+    static const regex en_play("^(?:play|resume|continue|unpause)(?: the| my)? (?:music|song|playback)$");
+    static const regex en_next1("^(?:next|skip)(?: the| this)? (?:song|track)$");
+    static const regex en_next2("^(?:play|go to|skip to) (?:the )?next (?:song|track|one)$");
+    static const regex en_prev1("^(?:previous|last) (?:song|track)$");
+    static const regex en_prev2("^(?:play|go to|go back to) (?:the )?(?:previous|last) (?:song|track|one)$");
+    static const regex en_now1("^what(?:'s| is) (?:playing|this song|this track|that song)(?: right)?$");   // ("now" at the end is gone already)
+    static const regex en_now2("^(?:what|which) (?:song|track|music) is (?:this|that|playing|on)(?: right)?$");
+    if (std::regex_match(s, en_pause) || s == "pause") return does("pause");
+    if (std::regex_match(s, en_play) || s == "resume") return does("play");
+    if (std::regex_match(s, en_next1) || std::regex_match(s, en_next2) || s == "skip this" || s == "skip this one") return does("next");
+    if (std::regex_match(s, en_prev1) || std::regex_match(s, en_prev2) || s == "go back a song") return does("previous");
+    if (std::regex_match(s, en_now1) || std::regex_match(s, en_now2) || s == "what am i listening to") return does("now_playing");
+    // Korean
+    static const std::string ask = "(?: ?(?:줘|주세요|줄래|줄래요))?$";
+    static const regex ko_pause("^(?:노래|음악|곡)(?:을|를)? ?(?:좀 |잠깐 )?(?:멈춰|꺼|정지해|정지|일시 ?정지해|일시 ?정지|중지해|그만 ?틀어|그만)" + ask);
+    static const regex ko_play1("^(?:노래|음악)(?:을|를)? ?(?:다시 |계속 |이어서 )?(?:틀어|재생해|재생|켜)" + ask);
+    static const regex ko_play2("^(?:다시|계속|이어서) ?(?:재생해|재생|틀어)" + ask);
+    static const std::string go = "(?:으로|로)?(?: ?(?:틀어|넘겨|넘어가|재생해|재생))?" + ask;
+    static const regex ko_next("^다음 ?(?:곡|노래|트랙)" + go);
+    static const regex ko_prev("^(?:이전|앞) ?(?:곡|노래|트랙)" + go);
+    static const regex ko_now1("^(?:지금 |이 |이거 )?(?:나오는 |재생 ?중인 |틀어 ?놓은 |듣는 |듣고 ?있는 )?(?:노래|곡|음악)(?:이|가|은|는)? ?"
+                               "(?:제목(?:이|은)? ?)?(?:뭐야|뭐지|뭐예요|뭐에요|뭔가요|뭔지 ?알려 ?줘|뭔지 ?알려 ?주세요)$");
+    static const regex ko_now2("^(?:이거 |이게 |지금 )?무슨 ?(?:노래|곡)(?:야|이야|예요|이에요|지|인가요)$");
+    if (std::regex_match(s, ko_pause)) return does("pause");
+    if (std::regex_match(s, ko_play1) || std::regex_match(s, ko_play2)) return does("play");
+    if (std::regex_match(s, ko_next)) return does("next");
+    if (std::regex_match(s, ko_prev)) return does("previous");
+    if (std::regex_match(s, ko_now1) || std::regex_match(s, ko_now2)) return does("now_playing");
     return std::nullopt;
 }
 
@@ -1248,14 +1291,328 @@ std::string reminderWhen(const std::string& line, bool ko) {
     return (day == today ? std::string("today") : day == today + 1 ? std::string("tomorrow") : "on " + dateEn(day)) + " at " + timeSaid(h, m, false);
 }
 
+// ── sums and units ───────────────────────────────────────────────────────────
+// "15% of 80", "12 * 7.5", "5 miles in km"; "80의 15%", "섭씨 30도는 화씨로?": worked out
+// here. A model does arithmetic by guessing, and a small one guesses wrong. Only a whole
+// question that is one sum or one conversion; anything more is the model's.
+namespace {
+
+// A number as it is said back: whole if it is, else ten digits at most.
+std::string numberSaid(double v) {
+    char b[48];
+    if (std::fabs(v) < 1e15 && v == std::round(v)) std::snprintf(b, sizeof b, "%.0f", v);
+    else std::snprintf(b, sizeof b, "%.10g", v);
+    return b[0] == '-' && std::string(b).find_first_not_of("-0.") == std::string::npos ? "0" : b;
+}
+
+// A converted amount: three decimals (one from 100 up), nothing kept that says nothing.
+std::string amountSaid(double v) {
+    char b[48];
+    const double a = std::fabs(v);
+    if (a != 0 && a < 0.001) std::snprintf(b, sizeof b, "%.3g", v);
+    else std::snprintf(b, sizeof b, a >= 100 ? "%.1f" : "%.3f", v);
+    std::string s = b;
+    if (s.find('.') != std::string::npos && s.find('e') == std::string::npos) {
+        while (s.back() == '0') s.pop_back();
+        if (s.back() == '.') s.pop_back();
+    }
+    return s == "-0" ? "0" : s;
+}
+
+// The sum itself: + - * / ^, brackets, a minus before a number. `problem` says why not.
+struct Sum {
+    const std::string& s;
+    size_t at = 0;
+    std::string problem;   // "divide_by_zero", "too_long"
+    bool bad = false;      // not a sum at all
+    int binary = 0, depth = 0;
+
+    void space() { while (at < s.size() && s[at] == ' ') ++at; }
+    double number() {
+        const size_t from = at;
+        int digits = 0;
+        while (at < s.size() && (std::isdigit(static_cast<unsigned char>(s[at])) || s[at] == '.')) digits += s[at] != '.', ++at;
+        const std::string text = s.substr(from, at - from);
+        if (!digits || std::count(text.begin(), text.end(), '.') > 1) return bad = true, 0;
+        if (digits > 15 && problem.empty()) problem = "too_long";
+        return std::strtod(text.c_str(), nullptr);
+    }
+    double atom() {
+        space();
+        if (at >= s.size() || ++depth > 40) return bad = true, 0;
+        double v = 0;
+        if (s[at] == '(') {
+            ++at;
+            v = sum();
+            space();
+            if (at >= s.size() || s[at] != ')') return bad = true, 0;
+            ++at;
+        } else if (s[at] == '-') {
+            ++at;
+            v = -power();   // (-2^2 is -4)
+        } else {
+            v = number();
+        }
+        --depth;
+        return v;
+    }
+    double power() {
+        const double base = atom();
+        space();
+        if (bad || at >= s.size() || s[at] != '^') return base;
+        ++at, ++binary;
+        return std::pow(base, power());   // (2^3^2 is 2^9; a minus before the power is atom's)
+    }
+    double product() {
+        double v = power();
+        for (space(); !bad && at < s.size() && (s[at] == '*' || s[at] == '/'); space()) {
+            const char op = s[at++];
+            ++binary;
+            const double r = power();
+            if (op == '*') v *= r;
+            else if (r == 0) { if (problem.empty()) problem = "divide_by_zero"; }
+            else v /= r;
+        }
+        return v;
+    }
+    double sum() {
+        double v = product();
+        for (space(); !bad && at < s.size() && (s[at] == '+' || s[at] == '-'); space()) {
+            const char op = s[at++];
+            ++binary;
+            const double r = product();
+            v = op == '+' ? v + r : v - r;
+        }
+        return v;
+    }
+};
+
+void replaceAll(std::string& s, const std::string& what, const std::string& with) {
+    for (size_t i = s.find(what); i != std::string::npos; i = s.find(what, i + with.size())) s.replace(i, what.size(), with);
+}
+
+// The question as a sum is read: lower case, no "what is" before it or "=" after it, the
+// words for the signs as signs, "1,000" as 1000. `asked`: it was asked for as a sum.
+std::string sumText(const std::string& question, bool& asked) {
+    std::string s;
+    for (char c : question) s += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c == '\t' || c == '\n' ? ' ' : c;
+    replaceAll(s, "×", "*"), replaceAll(s, "÷", "/"), replaceAll(s, "−", "-"), replaceAll(s, "–", "-");
+    const auto trim = [&s] {
+        while (!s.empty() && std::string(" .!?~").find(s.back()) != std::string::npos) s.pop_back();
+        while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+    };
+    trim();
+    static const regex lead("^(?:hey |ok |okay |please |can you |could you )*(?:what is|what's|whats|calculate|compute|work out|how much is) ");
+    static const regex tail("(?: ?=| equals| is what| please)$");
+    static const regex ko_tail("(?:은|는|이|가)? ?(?:얼마야|얼마예요|얼마에요|얼마인가요|얼마지|얼마|뭐야|몇이야|계산해 ?줘|계산해 ?주세요|계산 ?좀 ?해 ?줘|계산)$");
+    static const regex ko_particle("(\\d|\\))(?:은|는)$");
+    std::string t = std::regex_replace(s, lead, "");
+    asked = t != s;
+    s = t;
+    for (const regex* r : {&tail, &ko_tail}) {
+        t = std::regex_replace(s, *r, "");
+        asked = asked || t != s;
+        s = t;
+        trim();
+    }
+    s = std::regex_replace(s, ko_particle, "$1");
+    for (const auto& [word, sign] : {std::pair<const char*, const char*>{" plus ", "+"}, {" minus ", "-"}, {" times ", "*"}, {" multiplied by ", "*"},
+                                     {" divided by ", "/"}, {" over ", "/"}, {" to the power of ", "^"}, {" 더하기 ", "+"}, {" 빼기 ", "-"},
+                                     {" 곱하기 ", "*"}, {" 나누기 ", "/"}})
+        if (s.find(word) != std::string::npos) asked = true, replaceAll(s, word, sign);   // ("100 divided by 8" isn't a date)
+    static const regex by("(\\d) ?x ?(\\d)");   // 3 x 4
+    static const regex thousands("(\\d),(\\d{3})(?!\\d)");
+    s = std::regex_replace(s, by, "$1*$2");
+    for (int i = 0; i < 6; ++i) s = std::regex_replace(s, thousands, "$1$2");
+    return s;
+}
+
+std::optional<QuickCommand> sums(const std::string& question) {
+    if (question.size() > 120) return std::nullopt;
+    bool asked = false;
+    const std::string s = sumText(question, asked);
+    QuickCommand q;
+    q.tool = "calculate";
+    const auto answer = [&q](double v, const std::string& problem) -> std::optional<QuickCommand> {
+        if (!problem.empty()) q.args.set("problem", problem);
+        else if (!std::isfinite(v) || std::fabs(v) >= 1e15) q.args.set("problem", "too_large");
+        else q.args.set("answer", numberSaid(v));
+        return q;
+    };
+    const auto one = [](const std::string& text, std::string& problem) {
+        if (std::count_if(text.begin(), text.end(), [](char c) { return c != '.'; }) > 15) problem = "too_long";
+        return std::strtod(text.c_str(), nullptr);
+    };
+    // A part of a number: "15% of 80", "80의 15%".
+    static const regex num_only("^\\d+(?:\\.\\d+)?$");
+    static const regex en_pct("^(\\d+(?:\\.\\d+)?) ?(?:%|percent|per cent) of (\\d+(?:\\.\\d+)?)$");
+    static const regex ko_pct("^(\\d+(?:\\.\\d+)?)의 (\\d+(?:\\.\\d+)?) ?(?:%|퍼센트|프로)$");
+    smatch m;
+    if (std::regex_match(s, m, en_pct) || std::regex_match(s, m, ko_pct)) {
+        const bool ko = m.format("$0").find("의") != std::string::npos;
+        std::string problem;
+        const double pct = one(m[ko ? 2 : 1].str(), problem), of = one(m[ko ? 1 : 2].str(), problem);
+        return answer(of * pct / 100, problem);
+    }
+    if (s.empty() || s.find_first_not_of("0123456789.+-*/^() ") != std::string::npos) return std::nullopt;
+    // "12/25", "2026-12-27", "010-1234-5678": a date or a number of somebody's, unless it
+    // was asked for as a sum.
+    static const regex dateish("^\\d+(?:[-/.]\\d+){1,3}$");
+    if (!asked && std::regex_match(s, dateish)) return std::nullopt;
+    Sum sum{s};
+    const double v = sum.sum();
+    sum.space();
+    if (sum.bad || sum.at != s.size() || !sum.binary) return std::nullopt;
+    return answer(v, sum.problem);
+}
+
+// Units, each in its kind's own measure: a metre, a gram, a litre, a metre a second. (A
+// degree is worked out apart.)
+struct Unit {
+    const char* key;
+    int kind;          // 0 length, 1 weight, 2 volume, 3 speed, 4 warmth
+    double in_base;
+    const char* one;   // as said back in English: one, and more than one
+    const char* many;
+    const char* ko;    // and in Korean, with its 은 or 는
+    const char* ko_topic;
+    const char* names; // as asked, a | between them
+};
+const Unit kUnits[] = {
+    {"mm", 0, 0.001, "mm", "mm", "밀리미터", "는", "mm|millimeter|millimeters|millimetre|millimetres|밀리미터|밀리"},
+    {"cm", 0, 0.01, "cm", "cm", "센티미터", "는", "cm|centimeter|centimeters|centimetre|centimetres|센티미터|센치미터|센티|센치"},
+    {"m", 0, 1, "m", "m", "미터", "는", "m|meter|meters|metre|metres|미터"},
+    {"km", 0, 1000, "km", "km", "킬로미터", "는", "km|kilometer|kilometers|kilometre|kilometres|킬로미터|키로미터"},
+    {"inch", 0, 0.0254, "inch", "inches", "인치", "는", "in|inch|inches|인치"},
+    {"foot", 0, 0.3048, "foot", "feet", "피트", "는", "ft|foot|feet|피트"},
+    {"yard", 0, 0.9144, "yard", "yards", "야드", "는", "yd|yard|yards|야드"},
+    {"mile", 0, 1609.344, "mile", "miles", "마일", "은", "mi|mile|miles|마일"},
+    {"g", 1, 1, "g", "g", "그램", "은", "g|gram|grams|그램"},
+    {"kg", 1, 1000, "kg", "kg", "킬로그램", "은", "kg|kilo|kilos|kilogram|kilograms|킬로그램|키로그램"},
+    {"ounce", 1, 28.349523125, "ounce", "ounces", "온스", "는", "oz|ounce|ounces|온스"},
+    {"pound", 1, 453.59237, "pound", "pounds", "파운드", "는", "lb|lbs|pound|pounds|파운드"},
+    {"ml", 2, 0.001, "ml", "ml", "밀리리터", "는", "ml|milliliter|milliliters|millilitre|millilitres|밀리리터"},
+    {"l", 2, 1, "litre", "litres", "리터", "는", "l|liter|liters|litre|litres|리터"},
+    {"gallon", 2, 3.785411784, "US gallon", "US gallons", "갤런", "은", "gal|gallon|gallons|갤런"},
+    {"km/h", 3, 1 / 3.6, "km/h", "km/h", "km/h", "는", "km/h|kph|kmh|kilometers per hour|kilometres per hour|kilometers an hour|kilometres an hour"},
+    {"mph", 3, 0.44704, "mph", "mph", "mph", "는", "mph|miles per hour|miles an hour"},
+    {"m/s", 3, 1, "m/s", "m/s", "m/s", "는", "m/s|meters per second|metres per second"},
+    {"c", 4, 0, "°C", "°C", "섭씨", "", "c|°c|celsius|centigrade|degrees celsius|degree celsius|degrees c|degrees centigrade|섭씨"},
+    {"f", 4, 0, "°F", "°F", "화씨", "", "f|°f|fahrenheit|degrees fahrenheit|degree fahrenheit|degrees f|화씨"},
+};
+
+const Unit* unitNamed(const std::string& name) {
+    for (const Unit& u : kUnits) {
+        const std::string names = std::string("|") + u.names + "|";
+        if (names.find("|" + name + "|") != std::string::npos) return &u;
+    }
+    return nullptr;
+}
+const Unit* unitKeyed(const std::string& key) {
+    for (const Unit& u : kUnits)
+        if (key == u.key) return &u;
+    return nullptr;
+}
+
+// Every name of a unit, the longest first (so "킬로미터" isn't read as "미터" after "킬로").
+const std::string& unitNames() {
+    static const std::string all = [] {
+        std::vector<std::string> names;
+        for (const Unit& u : kUnits) {
+            std::string n;
+            for (const char* p = u.names;; ++p) {
+                if (*p && *p != '|') { n += *p; continue; }
+                names.push_back(n), n.clear();
+                if (!*p) break;
+            }
+        }
+        std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) { return a.size() != b.size() ? a.size() > b.size() : a < b; });
+        std::string out;
+        for (const std::string& n : names) out += (out.empty() ? "" : "|") + n;
+        return out;
+    }();
+    return all;
+}
+
+std::optional<QuickCommand> units(const std::string& question) {
+    if (question.size() > 120) return std::nullopt;
+    std::string s;
+    for (char c : question) s += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c == '\t' || c == '\n' ? ' ' : c;
+    replaceAll(s, "−", "-");
+    while (!s.empty() && std::string(" .!?~").find(s.back()) != std::string::npos) s.pop_back();
+    while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+    static const regex thousands("(\\d),(\\d{3})(?!\\d)");
+    for (int i = 0; i < 6; ++i) s = std::regex_replace(s, thousands, "$1$2");
+    const std::string num = "(-?\\d+(?:\\.\\d+)?)", unit = "(" + unitNames() + ")";
+    static const regex en1("^(?:convert |what is |what's |whats |how much is )?" + num + " ?" + unit + " (?:in|to|into|as) " + unit + "$");
+    static const regex en2("^how many " + unit + " (?:is|are|in|are in|is in|are there in) " + num + " ?" + unit + "$");
+    static const std::string ko_end = "(?: ?(?:이야|야|예요|이에요|인가요|일까|일까요|이지|지|바꿔 ?줘|변환해 ?줘|환산해 ?줘|바꾸면|얼마야|얼마예요|얼마|알려 ?줘))?";
+    static const regex ko1("^" + num + " ?" + unit + "(?:은|는|를|을|이|가)? ?(?:몇 ?)?" + unit + "(?:로|으로)?" + ko_end + "$");
+    static const regex ko_deg("^(섭씨|화씨) ?" + num + " ?도(?:는|를|은|면)? ?(섭씨|화씨)(?:로|으로)?(?: ?몇 ?도)?(?: ?(?:바꾸면|바꿔 ?줘|변환해 ?줘))?" + ko_end + "$");
+    smatch m;
+    std::string amount, from, to;
+    if (std::regex_match(s, m, en1) || std::regex_match(s, m, ko1)) amount = m[1], from = m[2], to = m[3];
+    else if (std::regex_match(s, m, en2)) to = m[1], amount = m[2], from = m[3];
+    else if (std::regex_match(s, m, ko_deg)) from = m[1], amount = m[2], to = m[3];
+    else return std::nullopt;
+    const Unit* a = unitNamed(from);
+    const Unit* b = unitNamed(to);
+    if (!a || !b || a->kind != b->kind || a == b) return std::nullopt;   // ("5 miles in kg" is the model's to answer)
+    QuickCommand q;
+    q.tool = "convert_units";
+    q.args.set("amount", amount);
+    q.args.set("from", a->key);
+    q.args.set("to", b->key);
+    if (std::count_if(amount.begin(), amount.end(), [](char c) { return c >= '0' && c <= '9'; }) > 15) {
+        q.args.set("problem", "too_long");
+        return q;
+    }
+    const double v = std::strtod(amount.c_str(), nullptr);
+    double r = 0;
+    if (a->kind == 4) r = a->key[0] == 'c' ? v * 9 / 5 + 32 : (v - 32) * 5 / 9;
+    else r = v * a->in_base / b->in_base;
+    if (!std::isfinite(r) || std::fabs(r) >= 1e15) q.args.set("problem", "too_large");
+    else q.args.set("answer", amountSaid(r));
+    return q;
+}
+
+std::string sumSaid(const QuickCommand& q, bool ko) {
+    const Json& a = q.args;
+    const std::string& problem = a["problem"].str();
+    if (problem == "divide_by_zero") return ko ? "0으로는 나눌 수 없어요." : "You can't divide by zero.";
+    if (problem == "too_long") return ko ? "숫자가 너무 길어서 정확히 계산할 수 없어요." : "That number is too long for me to work out exactly.";
+    if (problem == "too_large") return ko ? "결과가 너무 커서 계산할 수 없어요." : "The result is too large for me to work out.";
+    const std::string& answer = a["answer"].str();
+    if (q.tool == "calculate") return ko ? answer + "입니다." : "It's " + answer + ".";
+    const Unit* from = unitKeyed(a["from"].str());
+    const Unit* to = unitKeyed(a["to"].str());
+    if (!from || !to) return answer;
+    const std::string& amount = a["amount"].str();
+    if (from->kind == 4) {
+        if (ko) return std::string(from->ko) + " " + amount + "도는 " + to->ko + " " + answer + "도입니다.";
+        return amount + from->one + " is " + answer + to->one + ".";
+    }
+    if (ko) {
+        const bool word = static_cast<unsigned char>(from->ko[0]) >= 0x80;   // (after "km/h" a space reads better)
+        return amount + (word ? "" : " ") + from->ko + from->ko_topic + " " + answer + (word ? "" : " ") + to->ko + "입니다.";
+    }
+    const auto named = [](const std::string& n, const Unit* u) { return n + " " + (n == "1" ? u->one : u->many); };
+    return named(amount, from) + " is " + named(answer, to) + ".";
+}
+
+}  // namespace
+
 std::optional<QuickCommand> quickCommand(const std::string& question, std::time_t now) {
     const std::string s = normal(question);
     if (s.empty() || s.size() > 320) return std::nullopt;
     if (auto q = memoryCommand(s, question)) return q;
     if (s.size() > 120) return std::nullopt;
+    if (auto q = sums(question)) return q;
+    if (auto q = units(question)) return q;
     if (auto q = timer(s)) return q;
     if (auto q = alarm(s)) return q;
     if (auto q = sound(s)) return q;
+    if (auto q = music(s)) return q;
     if (auto q = setting(s)) return q;
     if (auto q = weather(s)) return q;
     const int today = todayOf(now);
@@ -1295,6 +1652,7 @@ bool endsConversation(const std::string& said) {
 }
 
 ToolOutput runQuick(const QuickCommand& q) {
+    if (q.tool == "calculate" || q.tool == "convert_units") return {q.args["answer"].str()};   // (worked out already)
     if (q.tool == "set_volume" && q.volume_by) {
         const ToolOutput now = runTool("get_volume", Json::object());
         if (now.error) return now;
@@ -1501,6 +1859,8 @@ namespace {
 
 // Why it wasn't done, said back (ToolOutput::not_done).
 std::string notDoneSaid(const QuickCommand& q, ToolOutput::NotDone why, bool ko) {
+    if (q.tool == "control_music" && why == ToolOutput::NotDone::DidntChange)
+        return ko ? "플레이어가 그렇게 하지 않았어요." : "The player didn't do it.";
     using NotDone = ToolOutput::NotDone;
     const bool clock = q.tool == "set_timer" || q.tool == "set_alarm";
     switch (why) {
@@ -1523,6 +1883,7 @@ std::string notDoneSaid(const QuickCommand& q, ToolOutput::NotDone why, bool ko)
 
 std::string quickAnswer(const std::string& question, const QuickCommand& q, const ToolOutput& out) {
     const bool ko = hasHangul(question);
+    if (q.tool == "calculate" || q.tool == "convert_units") return sumSaid(q, ko);
     if (out.text.rfind("notices:", 0) == 0) {   // "메일 알림 지워 줘": no such reminder, so its notifications
         QuickCommand n;
         n.tool = "clear_notifications";
@@ -1562,6 +1923,34 @@ std::string quickAnswer(const std::string& question, const QuickCommand& q, cons
         smatch m;
         const std::string level = std::regex_search(out.text, m, pct) ? m[1].str() : std::to_string(static_cast<int>(a["level"].num()));
         return ko ? "볼륨을 " + level + "%로 맞췄어요." : "Volume set to " + level + "%.";
+    }
+    if (q.tool == "control_music") {
+        // (The song's names are a file's words: said as they are, between quotes.)
+        const auto field = [&out](const char* name) {
+            const std::string key = std::string("\n") + name + ": ";
+            const size_t at = out.text.find(key);
+            if (at == std::string::npos) return std::string();
+            const size_t from = at + key.size();
+            return out.text.substr(from, out.text.find('\n', from) - from);
+        };
+        const std::string title = field("title"), artist = field("artist");
+        const std::string song = title.empty() ? "" : "\u201c" + title + "\u201d" + (artist.empty() ? "" : (ko ? " - " : " by ") + artist);
+        const std::string& action = a["action"].str();
+        if (out.text.rfind("No music player is open", 0) == 0)
+            return ko ? "열려 있는 음악 플레이어가 없어요." : "No music player is open.";
+        if (song.empty() && out.text.find("Nothing is loaded") != std::string::npos)
+            return ko ? "플레이어에 곡이 없어요." : "Nothing is loaded in the player.";
+        const bool playing = out.text.find("Playing.") != std::string::npos;
+        if (action == "now_playing") {
+            if (ko) return (playing ? "지금 나오는 곡은 " : "멈춰 있는 곡은 ") + song + "입니다.";
+            return song + (playing ? " is playing." : " is paused.");
+        }
+        if (action == "pause") return ko ? "음악을 멈췄어요." : "Paused.";
+        if (action == "play") return ko ? song + " 재생할게요." : "Playing " + song + ".";
+        if (out.text.find("the same song from its start") != std::string::npos)
+            return ko ? song + " 처음부터 다시 재생할게요." : "Starting " + song + " again.";
+        if (ko) return (action == "next" ? "다음 곡은 " : "이전 곡은 ") + song + "입니다.";
+        return (action == "next" ? "Next: " : "Back to ") + song + ".";
     }
     if (q.tool == "set_mute") {
         const bool muted = a["muted"].boolean();
