@@ -834,10 +834,11 @@ int main(int argc, char* argv[]) {
         row_all->addChild(all);
         chats_col->addChild(row_all);
     };
-    auto chats_btn = std::make_shared<ButtonWidget>(tr("Chats"), [chats_shown, settings_shown, rebuild, fill_chats] {
+    auto chats_btn = std::make_shared<ButtonWidget>(tr("Chats"), [chats_shown, settings_shown, rebuild, fill_chats, chats_scroll] {
         *chats_shown = !*chats_shown;
         if (*chats_shown) { *settings_shown = false; (*fill_chats)(); }
         (*rebuild)();
+        if (*chats_shown) XApplication::setTabNext(chats_scroll);
     });
     chats_btn->setPadding(6.0f);
     auto settings_btn = std::make_shared<ButtonWidget>(tr("Settings"), [settings_shown, chats_shown, rebuild, settings_panel] {
@@ -847,6 +848,7 @@ int main(int argc, char* argv[]) {
             settings_panel->open();
         }
         (*rebuild)();
+        if (*settings_shown) XApplication::setTabNext(settings_panel);
     });
     settings_btn->setPadding(6.0f);
     auto header = std::make_shared<FlexRow>();
@@ -899,6 +901,7 @@ int main(int argc, char* argv[]) {
             ask_label->setText(question);
             ask_row->setPadding(12.0f);
             ask_row->setVisibility(true);
+            XApplication::setTabNext(ask_row);   // (not given the keyboard: an Enter meant for typing could allow it)
             XApplication::requestFrame();
         });
         bool yes;
@@ -939,7 +942,7 @@ int main(int argc, char* argv[]) {
     const char* sock = std::getenv("XBUS_SOCKET");
     const int ended = XApplication::Run(root, sock && *sock ? sock : "/tmp/freebsdx.sock", /*sandboxed=*/false,
                              /*is_shell=*/false,
-        [listen_at_start](XBusClient& xbus) {
+        [listen_at_start, settings_shown, chats_shown, rebuild](XBusClient& xbus) {
             g_xbus = &xbus;
             // Super+H: listening at once (or, already listening, done talking).
             XApplication::setOnOpen([](const std::string& what) {
@@ -965,6 +968,13 @@ int main(int argc, char* argv[]) {
                 [] { XApplication::post([] { if (g_player) g_player->stop(); }); });
             setStopped([] { return convo.cancelled(); });
             showName(settings.name);
+            // And Esc closes Settings (as Cancel does) or the chats.
+            XApplication::setOnEscape([settings_shown, chats_shown, rebuild] {
+                if (!*settings_shown && !*chats_shown) return false;
+                *settings_shown = *chats_shown = false;
+                (*rebuild)();
+                return true;
+            });
             // Esc stops an answer being written, or being read aloud.
             XApplication::setOnShortcut([](const InputMessage& e) {
                 if (e.type_ != InputEventType::KeyPress || e.value_b_ == 0 || e.value_a_ != 1) return false;
