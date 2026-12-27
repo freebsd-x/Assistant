@@ -21,6 +21,7 @@
 
 #include <xkit/application.h>
 #include <xkit/audio_player.h>
+#include <xkit/dialog.h>
 #include <xkit/file_dialog.h>
 #include <xkit/translator.h>
 #include <xkit/widget.h>
@@ -759,9 +760,11 @@ int main(int argc, char* argv[]) {
         }
         if (kept.size() > 1) {
             auto all = std::make_shared<ButtonWidget>(tr("Forget everything"), [fill_chats, status] {
-                forgetAll();
-                if (!memoriesSaved()) status->setText(tr("Couldn't save what it remembers."));
-                (*fill_chats)();
+                Dialog::confirm("Forget everything?", "What the Assistant remembers will be gone for good.", "Forget", [fill_chats, status] {
+                    forgetAll();
+                    if (!memoriesSaved()) status->setText(tr("Couldn't save what it remembers."));
+                    (*fill_chats)();
+                });
             });
             all->setPadding(6.0f);
             auto row_all = std::make_shared<FlexRow>();
@@ -814,11 +817,14 @@ int main(int argc, char* argv[]) {
         }
         auto all = std::make_shared<ButtonWidget>(tr("Delete all chats"), [fill_chats, save_chats, status, clear_transcript] {
             if (convo.busy()) return;
-            chats.clear();
-            convo.clear();
-            clear_transcript();
-            if (!save_chats()) status->setText(tr("Couldn't save the list."));
-            (*fill_chats)();
+            Dialog::confirm("Delete all chats?", "All of them will be gone for good.", "Delete", [fill_chats, save_chats, status, clear_transcript] {
+                if (convo.busy()) return;
+                chats.clear();
+                convo.clear();
+                clear_transcript();
+                if (!save_chats()) status->setText(tr("Couldn't save the list."));
+                (*fill_chats)();
+            });
         });
         all->setPadding(6.0f);
         auto row_all = std::make_shared<FlexRow>();
