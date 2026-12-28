@@ -660,7 +660,7 @@ int main(int argc, char* argv[]) {
 
     // ── Settings panel (hidden until asked for) ───────────────────────────────
     auto settings_panel = std::make_shared<SettingsPanel>(settings, SettingsPanel::Colours{kPanel, kAccent, kDim, kWhite},
-        [status, settings_shown, rebuild, apply_settings](const SettingsDraft& d) {
+        [status, settings_shown, rebuild, apply_settings, input](const SettingsDraft& d) {
             if (convo.busy()) { status->setText(tr("Wait for the answer (or press Stop) before changing the server.")); return; }
             std::string why;
             if (!keep(d, settings, why)) { status->setText(why); return; }
@@ -670,12 +670,14 @@ int main(int argc, char* argv[]) {
             if (apply_settings(true)) {
                 *settings_shown = false;
                 (*rebuild)();
+                input->focus();                             // (its fields are gone: on to the next question)
             }
             if (!saved) status->setText(tr("Settings work for now, but couldn't be saved."));
         },
-        [settings_shown, rebuild] {
+        [settings_shown, rebuild, input] {
             *settings_shown = false;
             (*rebuild)();
+            input->focus();
         });
 
     const auto ask_local = [](LocalAiOpcode what, bool speech, std::function<void(const LocalAiState&)> then) {
@@ -973,7 +975,7 @@ int main(int argc, char* argv[]) {
     const char* sock = std::getenv("XBUS_SOCKET");
     const int ended = XApplication::Run(root, sock && *sock ? sock : "/tmp/freebsdx.sock", /*sandboxed=*/false,
                              /*is_shell=*/false,
-        [listen_at_start, settings_shown, chats_shown, rebuild](XBusClient& xbus) {
+        [listen_at_start, settings_shown, chats_shown, rebuild, input](XBusClient& xbus) {
             g_xbus = &xbus;
             // Super+H: listening at once (or, already listening, done talking).
             XApplication::setOnOpen([](const std::string& what) {
@@ -1000,10 +1002,11 @@ int main(int argc, char* argv[]) {
             setStopped([] { return convo.cancelled(); });
             showName(settings.name);
             // And Esc closes Settings (as Cancel does) or the chats.
-            XApplication::setOnEscape([settings_shown, chats_shown, rebuild] {
+            XApplication::setOnEscape([settings_shown, chats_shown, rebuild, input] {
                 if (!*settings_shown && !*chats_shown) return false;
                 *settings_shown = *chats_shown = false;
                 (*rebuild)();
+                input->focus();
                 return true;
             });
             // Esc stops an answer being written, or being read aloud.

@@ -232,6 +232,7 @@ std::shared_ptr<TextInputWidget> SettingsPanel::field(std::string& text, const s
     f->setBackgroundColor(ThemeRole::Background);    // (on the panel: the window's colour, or it can't be seen)
     f->setFlexGrow(1.0f);
     f->setPlaceholder(hint);
+    f->setOnSubmit([this](const std::string&) { save_(draft_); });      // (Enter is Save)
     f->setOnChanged([&text](const std::string& now) { text = now; });   // (one of draft_'s; the field shows it already)
     return f;
 }
