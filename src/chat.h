@@ -141,6 +141,7 @@ public:
     // history, so "go on" carries on from them.
     void cancel() { cancelled_ = true; }
     [[nodiscard]] bool cancelled() const { return cancelled_.load(); }
+    [[nodiscard]] bool unreached() const { return unreached_.load(); }   // the last question: its server didn't answer
     void clear();
     // What the server is sent each turn (in the configured protocol's form), to
     // keep; and putting a kept one back. Not while an answer is coming.
@@ -164,6 +165,7 @@ private:
     std::string mark_;                 // instructionsMark, as messages_ was made
     std::atomic<bool> busy_{false};
     std::atomic<bool> cancelled_{false};
+    std::atomic<bool> unreached_{false};
 };
 
 }  // namespace assistant

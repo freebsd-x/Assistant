@@ -622,7 +622,8 @@ void Conversation::runTurn(const std::string& text, const std::string& file, con
                                 [&stream](std::string_view bytes) { stream.feed(bytes); });
         stream.finish();
         if (cancelled_) { stopped(); return; }
-        if (!r.error.empty()) { status(fbx::xkit::trf("Couldn't reach {0}: {1}", {shownWho(who), r.error})); return; }
+        unreached_ = !r.error.empty();
+        if (unreached_) { status(fbx::xkit::trf("Couldn't reach {0}: {1}", {shownWho(who), r.error})); return; }
         if (r.status == 400 && c.protocol == Protocol::OpenAi && with_tools &&
             httpErrorMessage(r).find("tool") != std::string::npos) {
             // A local model that can't use tools: answer without them.

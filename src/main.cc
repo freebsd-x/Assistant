@@ -157,6 +157,8 @@ static bool wantsSpoken(const std::string& speak, bool by_voice) {
     return speak == "always" || (speak == "voice" && by_voice);
 }
 
+static std::function<void()> g_no_answer;   // the server couldn't be reached (set with the settings)
+
 // A change the AI wants to make, waiting for Allow or Don't Allow (tools.h's setAsk).
 // Stop and Esc are a no.
 struct Asking {
@@ -525,6 +527,7 @@ int main(int argc, char* argv[]) {
             },
             [status, passing, send_btn, stop_btn, keep_chat, problem] {
                 if (*passing) status->setText("");
+                else if (convo.unreached() && g_no_answer) g_no_answer();
                 send_btn->setVisibility(true);
                 stop_btn->setVisibility(false);
                 if (convo.cancelled()) g_speaker.stop();
@@ -674,6 +677,31 @@ int main(int argc, char* argv[]) {
             *settings_shown = false;
             (*rebuild)();
         });
+
+    const auto ask_local = [](LocalAiOpcode what, bool speech, std::function<void(const LocalAiState&)> then) {
+        if (!g_xbus) return;
+        const LocalAiAsk ask{speech ? 1u : 0u};
+        g_xbus->Call("com.freebsdx.LocalAi", static_cast<uint32_t>(what), {reinterpret_cast<const uint8_t*>(&ask), sizeof(ask)},
+                     [then = std::move(then)](const XBusMessage& m) {
+                         LocalAiState s{};
+                         std::memcpy(&s, m.payload_, sizeof(s));
+                         then(s);
+                     });
+    };
+    settings_panel->setLocal(ask_local);
+    // A question that got no answer: if the AI chosen isn't on this computer, that's why, and
+    // it can be set up right there.
+    g_no_answer = [status, settings_shown, rebuild, settings_panel, ask_local] {
+        if (settings.server != "llamacpp") return;
+        ask_local(LocalAiOpcode::GetState, false, [status, settings_shown, rebuild, settings_panel](const LocalAiState& s) {
+            const auto is = static_cast<LocalAiIs>(s.is_);
+            if (is != LocalAiIs::Absent && is != LocalAiIs::Stopped) return;
+            status->setText(is == LocalAiIs::Absent ? tr("The AI isn't on this computer yet. It can be set up here.") : tr("The AI isn't running. It can be started here."));
+            *settings_shown = true;
+            settings_panel->open();
+            (*rebuild)();
+        });
+    };
 
     // ── Header ────────────────────────────────────────────────────────────────
     auto title = std::make_shared<TextWidget>(settings.name.empty() ? tr("Assistant") : settings.name, 16.0f);

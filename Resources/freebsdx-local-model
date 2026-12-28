@@ -1,6 +1,7 @@
 #!/bin/sh
-# The Assistant's model on this PC (llama.cpp, built for this CPU by
-# setup-local-model), started at login by ~/.config/autostart/freebsdx-local-model.desktop.
+# The Assistant's model on this PC (llama.cpp), started at login by
+# ~/.config/autostart/freebsdx-local-model.desktop, which "Set up" in the Assistant's
+# Settings makes, or setup-local-model.
 # It listens on 127.0.0.1:8080 only. Once it has loaded, it reads the instructions
 # and tools every Assistant question starts with (the Assistant leaves them in
 # local-warmup.json in its data folder), so the first question doesn't wait for
@@ -10,7 +11,9 @@
 # Its data folder (shared/app_data.h); ~/.freebsdx-assistant until the desktop has moved it.
 dir="${XDG_DATA_HOME:-$HOME/.local/share}/freebsdx/com.freebsdx.assistant/assistant"
 [ -d "$dir" ] || dir="$HOME/.freebsdx-assistant"
+# (One built for this processor by setup-local-model; else FreeBSD's package.)
 server="${FREEBSDX_LLAMA_SERVER:-$HOME/.local/opt/llama.cpp-b10975/bin/llama-server}"
+[ -x "$server" ] || server=/usr/local/bin/llama-server
 model="${FREEBSDX_LOCAL_MODEL:-$dir/models/qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))
 [ "$threads" -ge 1 ] || threads=1

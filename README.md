@@ -246,7 +246,7 @@ sh tools/setup-local-model
 It builds llama.cpp (tag b10975, checked against its commit) for this computer's
 CPU into `~/.local/opt/llama.cpp-b10975`, downloads Qwen2.5 1.5B Instruct
 (1.1 GB, checked against its SHA-256) into `models` in its data folder, and
-starts it at each login (`tools/freebsdx-local-model`, from
+starts it at each login (`Resources/freebsdx-local-model`, from
 `~/.config/autostart/freebsdx-local-model.desktop`). Nothing goes outside your
 home folder, and a step already done is skipped. After a CPU change, run it with
 `--rebuild`. Then choose **llama.cpp on this PC** in Settings.

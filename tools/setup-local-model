@@ -93,7 +93,7 @@ fi
 
 # 3. Started at login.
 mkdir -p "$HOME/.local/bin" "$HOME/.config/autostart"
-install -m 755 "$HERE/freebsdx-local-model" "$HOME/.local/bin/freebsdx-local-model"
+install -m 755 "$HERE/../Resources/freebsdx-local-model" "$HOME/.local/bin/freebsdx-local-model"
 install -m 644 "$HERE/freebsdx-local-model.desktop" "$HOME/.config/autostart/freebsdx-local-model.desktop"
 if [ -f "$HOME/.config/autostart/llama-server.desktop" ]; then
     rm -f "$HOME/.config/autostart/llama-server.desktop"   # (the older name: not started twice)
