@@ -1019,8 +1019,8 @@ int main(int argc, char* argv[]) {
         });
 #ifdef ASSISTANT_VOICE
     // Closed while it listened: the recording ends (and the microphone with it) before what
-    // its thread uses goes.
-    voice.cancel();
+    // its thread uses goes. While it turned that into text: at once, without the usual clearing up.
+    if (!voice.end()) ::_exit(ended);
 #endif
     return ended;
 }

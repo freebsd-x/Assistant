@@ -52,6 +52,10 @@ public:
     void transcribe(std::vector<float> pcm, std::function<void(std::string text, std::string error)> done);
     // Stops recording and throws away what was heard.
     void cancel();
+    // As the program ends: cancel(), and no transcription starts any more. False if one is at
+    // work: then end with _exit. Its threads are OpenMP's, which is taken down when main
+    // returns, and one still at work crashes on that. (Whisper can't be stopped at once.)
+    [[nodiscard]] bool end();
 
     static constexpr int kMaxSeconds = 30;
     static constexpr int kSampleRate = 16000;   // what whisper expects

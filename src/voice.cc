@@ -268,6 +268,11 @@ void Voice::cancel() {
     state().heard.clear();
 }
 
+bool Voice::end() {
+    cancel();
+    return state().whisper_m.try_lock();   // (kept for good: none starts any more)
+}
+
 void Voice::stopAndTranscribe(std::function<void(std::string, std::string)> done) {
     joinRecorder();
     State& s = state();
