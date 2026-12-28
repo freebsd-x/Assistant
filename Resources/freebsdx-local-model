@@ -11,8 +11,9 @@
 # Its data folder (shared/app_data.h); ~/.freebsdx-assistant until the desktop has moved it.
 dir="${XDG_DATA_HOME:-$HOME/.local/share}/freebsdx/com.freebsdx.assistant/assistant"
 [ -d "$dir" ] || dir="$HOME/.freebsdx-assistant"
-# (One built for this processor by setup-local-model; else FreeBSD's package.)
+# (One built for this processor by setup-local-model; else FreeBSD-X's own; else FreeBSD's package.)
 server="${FREEBSDX_LLAMA_SERVER:-$HOME/.local/opt/llama.cpp-b10975/bin/llama-server}"
+[ -x "$server" ] || server=/usr/local/lib/freebsdx/llama/bin/llama-server
 [ -x "$server" ] || server=/usr/local/bin/llama-server
 model="${FREEBSDX_LOCAL_MODEL:-$dir/models/qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))
