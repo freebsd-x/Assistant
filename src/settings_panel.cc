@@ -106,6 +106,11 @@ W SettingsPanel::local() {
     } else {
         switch (static_cast<LocalAiIs>(local_->is_)) {
         case LocalAiIs::Absent:
+            if (!local_->program_) {   // (said before 1 GB is fetched that nothing could run)
+                says(tr("The program that runs it isn't on this computer. Install the package llama-cpp first."));
+                button("Look Again", [this] { askLocal(LocalAiOpcode::GetState); });
+                break;
+            }
             says(trf("It isn't on this computer yet. The model is {0}.", {size(local_->model_bytes_)}));
             speech();
             set_up("Set Up…");
