@@ -4,6 +4,7 @@
 #include <xkit/translator.h>
 
 #include <curl/curl.h>
+#include "shared/idn.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -106,7 +107,7 @@ HttpResult postJson(const Url& server, const std::string& path, const std::vecto
     for (const std::string& h : headers) hdrs = curl_slist_append(hdrs, h.c_str());
     const std::string url = urlText(server) + path;
 
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, fbx::shared::idn::urlToAscii(url).c_str());
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, server.https ? "https" : "http");
     curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, openBrokered);
