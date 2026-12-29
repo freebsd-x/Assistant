@@ -5,7 +5,9 @@
 # It listens on 127.0.0.1:8080 only. Once it has loaded, it reads the instructions
 # and tools every Assistant question starts with (the Assistant leaves them in
 # local-warmup.json in its data folder), so the first question doesn't wait for
-# that. One conversation slot, so what it has read is what's reused.
+# that. One conversation slot, so what it has read is what's reused. That takes minutes of
+# four processors, so it's kept (in the folder "read", about 100 MB) and only loaded the next
+# time, until the instructions, the model or the program is another one.
 #
 # MIT License, (c) 2026 The FreeBSD-X Project.
 # Its data folder (shared/app_data.h); ~/.freebsdx-assistant until the desktop has moved it.
@@ -32,17 +34,32 @@ if [ -n "$held" ]; then
     exit 1
 fi
 
-"$server" -m "$model" --host 127.0.0.1 --port 8080 -t "$threads" -c 8192 -np 1 --jinja \
-    --log-file "$dir/llama-server.log" &
+kept="$dir/read"
+mkdir -p -m 700 "$kept"
+# (Below what the person is doing. And no web page's: a browser asks the server first whether
+# the page may, and it said yes to any. As a variable: an older program ignores it.)
+export LLAMA_ARG_CORS_ORIGINS=localhost
+nice -n 5 "$server" -m "$model" --host 127.0.0.1 --port 8080 -t "$threads" -c 8192 -np 1 --jinja \
+    --slot-save-path "$kept" --log-file "$dir/llama-server.log" &
 pid=$!
+at=http://127.0.0.1:8080
+slot() {   # save or restore
+    curl -sf -o /dev/null --max-time 120 -H 'Content-Type: application/json' \
+        --data "{\"filename\": \"$name\"}" "$at/slots/0?action=$1"
+}
 if [ -f "$dir/local-warmup.json" ]; then
     tries=0
-    until curl -sf -o /dev/null http://127.0.0.1:8080/health; do
+    until curl -sf -o /dev/null "$at/health"; do
         kill -0 "$pid" 2>/dev/null || exit 1          # it didn't start
         tries=$((tries + 1)); [ "$tries" -gt 180 ] && break
         sleep 1
     done
-    curl -s -o /dev/null --max-time 600 -H 'Content-Type: application/json' \
-        --data-binary @"$dir/local-warmup.json" http://127.0.0.1:8080/v1/chat/completions
+    name="$({ cat "$dir/local-warmup.json"; stat -f '%N %z %m' "$server" "$model"; } | sha256 -q).bin"
+    if ! { [ -f "$kept/$name" ] && slot restore; }; then
+        rm -f "$kept"/*.bin                           # (what was read for others)
+        curl -sf -o /dev/null --max-time 900 -H 'Content-Type: application/json' \
+            --data-binary @"$dir/local-warmup.json" "$at/v1/chat/completions" &&
+            { slot save || rm -f "$kept/$name"; }
+    fi
 fi
 wait "$pid"
