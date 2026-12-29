@@ -20,6 +20,7 @@
 #endif
 
 #include <xkit/application.h>
+#include "xkit/clock_text.h"
 #include <xkit/audio_player.h>
 #include <xkit/dialog.h>
 #include <xkit/file_dialog.h>
@@ -83,9 +84,9 @@ std::string whenText(int64_t t) {
     std::tm then{}, now{};
     ::localtime_r(&then_t, &then);
     ::localtime_r(&now_t, &now);
+    if (then.tm_year == now.tm_year && then.tm_yday == now.tm_yday) return fbx::xkit::clockText(then.tm_hour * 60 + then.tm_min, XApplication::hour12());
     char buf[32];
-    const std::string fmt = then.tm_year != now.tm_year ? tr("%b %e, %Y") : then.tm_yday == now.tm_yday ? std::string("%H:%M")
-                                                                                              : tr("%b %e");
+    const std::string fmt = tr(then.tm_year != now.tm_year ? "%b %e, %Y" : "%b %e");
     std::strftime(buf, sizeof(buf), fmt.c_str(), &then);
     std::string out(buf);
     if (const auto two = out.find("  "); two != std::string::npos) out.erase(two, 1);   // (%e pads with a space)
