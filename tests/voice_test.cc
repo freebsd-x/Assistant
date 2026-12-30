@@ -34,11 +34,19 @@ using assistant::Voice;
 
 // What std::thread starts one with: refused while `no_threads`, as the system does with its
 // memory short.
+// (Not under AddressSanitizer: it has a pthread_create of its own, and the two don't link.)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FBX_ASAN 1
+#endif
+#endif
+#ifndef FBX_ASAN
 static std::atomic<bool> no_threads{false};
 extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*run)(void*), void* arg) {
     static const auto real = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
     return no_threads ? EAGAIN : real(t, a, run, arg);
 }
+#endif
 
 struct Result { std::string text, error; };
 
@@ -172,6 +180,7 @@ int main(int argc, char** argv) {
     if (v.start(sv[0], 16000, 3, nullptr) || ::fcntl(sv[0], F_GETFD) != -1) { std::fprintf(stderr, "FAIL: 3 channels taken, or left open\n"); ++failed; }
     ::close(sv[1]);
 
+#ifndef FBX_ASAN
     // No thread to be had (memory short): it says it couldn't start, and the microphone is
     // closed; and it records again once there is one.
     (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
@@ -184,6 +193,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL: after that, it heard \"%s\" / \"%s\"\n", again.text.c_str(), again.error.c_str());
         ++failed;
     }
+#endif
 
     std::printf(failed ? "voice: %d failed\n" : "voice: all passed\n", failed);
     return failed ? 1 : 0;

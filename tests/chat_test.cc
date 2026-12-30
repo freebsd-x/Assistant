@@ -683,6 +683,13 @@ static void errors() {
 
 // A question asked while the system has no thread to give (its memory short): it waits for one,
 // and the conversation isn't left busy.
+// (Not under AddressSanitizer: it has a pthread_create of its own, and the two don't link.)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FBX_ASAN 1
+#endif
+#endif
+#ifndef FBX_ASAN
 static std::atomic<bool> g_no_threads{false};
 extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*run)(void*), void* arg) {
     static const auto real = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
@@ -708,6 +715,7 @@ static void withoutThreads() {
     for (int i = 0; i < 100 && convo.busy(); ++i) std::this_thread::sleep_for(50ms);
     CHECK(!convo.busy());
 }
+#endif
 
 int main() {
     addresses();
@@ -725,7 +733,9 @@ int main() {
     reasoning();
     stoppedAsks();
     errors();
+#ifndef FBX_ASAN
     withoutThreads();
+#endif
     if (g_failed) { std::fprintf(stderr, "%d failed\n", g_failed); return 1; }
     std::puts("chat: all passed");
     return 0;
