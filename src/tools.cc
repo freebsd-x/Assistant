@@ -1,4 +1,5 @@
 #include "tools.h"
+#include "shared/letter_case.h"
 
 #include "memory.h"
 
@@ -835,10 +836,7 @@ ToolOutput toolListEvents(const Json& in) {
     return {out};
 }
 
-std::string lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+std::string lower(std::string s) { return fbx::shared::lowerCase(s); }
 std::string squashed(const std::string& s) {   // "Text Editor" and "texteditor" alike
     std::string out;
     for (char c : lower(s)) if (c != ' ' && c != '-' && c != '_') out += c;
