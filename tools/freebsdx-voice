@@ -65,20 +65,21 @@ def disk_busy():
 
 
 def signed_in_for():
-    """Seconds since the taskbar (xshell) started, which it does with the session; 0 without one."""
+    """Seconds since the taskbar (xshell) started, which it does with the session; -1 without one.
+    The newest: the sign-in screen's may still be ending."""
     try:
         out = subprocess.run(["ps", "-x", "-o", "etimes=", "-o", "comm="], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=30).stdout
         rows = [line.split(None, 1) for line in out.splitlines()]
-        return max((int(r[0]) for r in rows if len(r) == 2 and os.path.basename(r[1].strip()) == "xshell"), default=0)
+        return min((int(r[0]) for r in rows if len(r) == 2 and os.path.basename(r[1].strip()) == "xshell"), default=-1)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
+        return -1
 
 
 def wait_for_quiet():
     """Until the disk has had little to do for 6 seconds, if the person has only just signed in."""
     still = 0
-    while 0 < signed_in_for() < 120:
+    while 0 <= signed_in_for() < 120:
         busy = disk_busy()
         if busy is None:
             return

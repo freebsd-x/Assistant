@@ -27,9 +27,10 @@ threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))
 quiet() {
     [ "$(ps -o comm= -p "$PPID" 2>/dev/null | sed 's|.*/||')" = freebsdx ] && return
     still=0
-    # (The taskbar, xshell, starts with the session: its age in seconds.)
-    while age=$(ps -x -o etimes= -o comm= 2>/dev/null | awk '{ sub(".*/", "", $2) } $2 == "xshell" && $1 > a { a = $1 } END { print a + 0 }')
-          [ "$age" -gt 0 ] && [ "$age" -lt 120 ]; do
+    # (The taskbar, xshell, starts with the session: its age in seconds, 0 at first; -1 without one.
+    # The newest: the sign-in screen's may still be ending.)
+    while age=$(ps -x -o etimes= -o comm= 2>/dev/null | awk '{ sub(".*/", "", $2) } $2 == "xshell" && (!n++ || $1 < a) { a = $1 } END { print n ? a + 0 : -1 }')
+          [ "$age" -ge 0 ] && [ "$age" -lt 120 ]; do
         # (How busy the busiest disk was, in percent, for the last 2 seconds.)
         busy=$(PATH="$PATH:/usr/sbin" iostat -x -w 2 -c 2 2>/dev/null | awk '$1 == "device" { n++; next }
             n == 2 && $NF + 0 > most { most = $NF + 0 } END { if (n < 2) exit 1; print most + 0 }') || return
