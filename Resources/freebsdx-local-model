@@ -21,6 +21,24 @@ model="${FREEBSDX_LOCAL_MODEL:-$dir/models/qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 threads=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) / 2 ))
 [ "$threads" -ge 1 ] || threads=1
 
+# Signing in, the taskbar and the first app need the disk, and this reads a gigabyte of it:
+# it waits until the disk has had little to do for 6 seconds (2 minutes at most). Not if the taskbar
+# has been up for longer, and not if the person asked for it: the desktop itself starts it then.
+quiet() {
+    [ "$(ps -o comm= -p "$PPID" 2>/dev/null | sed 's|.*/||')" = freebsdx ] && return
+    still=0
+    # (The taskbar, xshell, starts with the session: its age in seconds.)
+    while age=$(ps -x -o etimes= -o comm= 2>/dev/null | awk '{ sub(".*/", "", $2) } $2 == "xshell" && $1 > a { a = $1 } END { print a + 0 }')
+          [ "$age" -gt 0 ] && [ "$age" -lt 120 ]; do
+        # (How busy the busiest disk was, in percent, for the last 2 seconds.)
+        busy=$(PATH="$PATH:/usr/sbin" iostat -x -w 2 -c 2 2>/dev/null | awk '$1 == "device" { n++; next }
+            n == 2 && $NF + 0 > most { most = $NF + 0 } END { if (n < 2) exit 1; print most + 0 }') || return
+        if [ "$busy" -lt 15 ]; then still=$((still + 1)); else still=0; fi
+        [ "$still" -ge 3 ] && [ "$age" -ge 15 ] && return
+    done
+}
+quiet
+
 # One is enough: a server already listening there (one that outlived the last
 # session, or one started by hand) is kept, and this one doesn't start. Anything
 # else holding the port is said, as the Assistant won't be able to reach it.

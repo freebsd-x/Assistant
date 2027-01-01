@@ -251,6 +251,8 @@ starts it at each login (`Resources/freebsdx-local-model`, from
 home folder, and a step already done is skipped. After a CPU change, run it with
 `--rebuild`. Then choose **llama.cpp on this PC** in Settings.
 
+After signing in, the model (and the voice, below) waits until the disk is quiet, 15 seconds to
+2 minutes, so the taskbar and the first app come first; Start in Settings starts it at once.
 At login the model reads the instructions and tools every question starts with
 (the Assistant leaves them in `local-warmup.json`), so the first question
 doesn't wait for that. It answers more slowly than a cloud model and less

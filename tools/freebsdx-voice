@@ -8,7 +8,8 @@
 #
 # Piper is a separate program (GPLv3+) that this script runs, the way a terminal
 # runs one: nothing of it is part of the Assistant, which stays MIT. Each voice
-# is kept loaded (a sentence then takes about a second), one Piper per voice.
+# is kept loaded (a sentence then takes about a second), one Piper per voice. They are
+# loaded once the disk is quiet after signing in, or when there's something to say.
 #
 # Voices are the *.onnx files (with their .onnx.json) in voices/ in the Assistant's data
 # folder (~/.local/share/freebsdx/com.freebsdx.assistant/assistant):
@@ -49,6 +50,43 @@ def log(*a):
     print("freebsdx-voice:", *a, file=sys.stderr, flush=True)
 
 
+def disk_busy():
+    """How busy the busiest disk was for the last 2 seconds, in percent; None if that can't be told."""
+    try:
+        out = subprocess.run(["iostat", "-x", "-w", "2", "-c", "2"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "PATH": os.environ.get("PATH", "") + ":/usr/sbin"}).stdout
+        last = out.split("device ")
+        if len(last) < 5:       # ("extended device statistics", "device r/s ...": twice each)
+            return None
+        return max((float(line.split()[-1]) for line in last[-1].splitlines()[1:] if line.split()), default=None)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def signed_in_for():
+    """Seconds since the taskbar (xshell) started, which it does with the session; 0 without one."""
+    try:
+        out = subprocess.run(["ps", "-x", "-o", "etimes=", "-o", "comm="], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=30).stdout
+        rows = [line.split(None, 1) for line in out.splitlines()]
+        return max((int(r[0]) for r in rows if len(r) == 2 and os.path.basename(r[1].strip()) == "xshell"), default=0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def wait_for_quiet():
+    """Until the disk has had little to do for 6 seconds, if the person has only just signed in."""
+    still = 0
+    while 0 < signed_in_for() < 120:
+        busy = disk_busy()
+        if busy is None:
+            return
+        still = still + 1 if busy < 15 else 0
+        if still >= 3 and signed_in_for() >= 15:
+            return
+
+
 class Voice:
     """One Piper, kept running, that turns a line of text into a WAV file."""
 
@@ -62,6 +100,11 @@ class Voice:
         self.proc = subprocess.Popen(
             ["nice", "-n", "10", PIPER, "-m", self.model, "--json-input", "-d", self.work],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+    def load(self):
+        with self.lock:
+            if self.proc is None:
+                self.start()
 
     def say(self, text):
         with self.lock:
@@ -148,8 +191,13 @@ def main():
         if model:
             voices[key] = voices.get("x" + model) or Voice(model, work)
             voices["x" + model] = voices[key]
-    for v in {id(v): v for v in voices.values()}.values():
-        v.start()             # loaded now, not at the first answer
+
+    def load_all():           # not only at the first answer
+        wait_for_quiet()
+        for v in {id(v): v for v in voices.values()}.values():
+            v.load()
+
+    threading.Thread(target=load_all, daemon=True).start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def reply(self, code, body=b"", kind="text/plain"):
